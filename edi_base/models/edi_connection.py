@@ -1,19 +1,23 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 import base64
 import contextlib
+import fnmatch
 import hashlib
 import logging
 import os
+import posixpath
 import re
 import secrets
+import ssl
 import tempfile
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 
 import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
+from requests.adapters import HTTPAdapter
 
 from odoo import api, fields, models
 from odoo.exceptions import UserError, ValidationError
@@ -21,7 +25,7 @@ from odoo.tools import consteq
 from odoo.tools.misc import hmac
 from odoo.tools.urls import urljoin
 
-from ..tools import EdiHttpSession, EdiMessage, EdiTransportError
+from ..tools import EdiMessage, EdiTransportError
 
 
 _logger = logging.getLogger(__name__)
@@ -101,9 +105,66 @@ class EdiConnection(models.Model):
         string="URL",
         required=True,
         tracking=True,
-        help="Base URL of the remote system, e.g. https://api.example.com/v1 or sftp://files.example.com:22",
+        help="Base URL of the remote system, e.g. https://api.example.com/v1 or sftp://files.example.com:22/acme. "
+        "For file transfers, without path (sftp://files.example.com) the folders are relative to the "
+        "login directory.",
     )
     timeout = fields.Integer(default=30, help="Seconds to wait for the remote system to answer.")
+    show_advanced = fields.Boolean(
+        string="Advanced Settings",
+        compute="_compute_show_advanced",
+        store=True,
+        readonly=False,
+        copy=False,
+        help="Show the settings that rarely need a change (client certificate, extra headers, timeout, ...). "
+        "Checked automatically when one of them is changed, so that it is never hidden.",
+    )
+    transport_file_based = fields.Boolean(compute="_compute_transport_file_based")
+    file_on_conflict = fields.Selection(
+        selection=[
+            ("fail", "Fail"),
+            ("rename", "Rename the existing file"),
+            ("replace", "Replace the existing file"),
+        ],
+        string="If File Exists",
+        default="fail",
+        required=True,
+        tracking=True,
+        help="What to do when a file is sent or moved where a file with the same name already exists. "
+        "Rename: the existing file gets a -<UTC date>.old suffix.",
+    )
+    file_processed_action = fields.Selection(
+        selection=[
+            ("move", "Move"),
+            ("delete", "Delete"),
+            ("keep", "Leave in Place"),
+        ],
+        string="Processed Files",
+        default="move",
+        required=True,
+        tracking=True,
+        help="Incoming flows only: what to do with a received file once processed successfully (a failed one is "
+        "moved to the failed folder with Move, left in place otherwise). The files "
+        "sent by Odoo (outgoing flows) are not affected: once uploaded, they belong to the remote system.\n"
+        "When the files are moved or deleted, the most recent ones are received first. When they are left in "
+        "place, the oldest ones are received first, and only the files more recent than the last processed one.",
+    )
+    file_success_folder = fields.Char(
+        string="Success Folder",
+        default="done",
+        tracking=True,
+        help="Incoming flows only: where to move the received files processed successfully: relative to the "
+        "folder of the file (e.g. done for in/done), or to the path of the URL if it starts with /.",
+    )
+    file_failed_folder = fields.Char(
+        string="Failed Folder",
+        default="error",
+        tracking=True,
+        help="Incoming flows only, when the processed files are moved: where to move the received files whose "
+        "processing failed: relative to the folder of the file (e.g. error for in/error), or to the path of the "
+        "URL if it starts with /. Leave empty to leave them in place: they are received again, to be retried, on "
+        "the next run. When the processed files are deleted or left in place, the failed ones are left in place.",
+    )
     auth_type = fields.Selection(
         selection=[
             ("none", "None"),
@@ -111,13 +172,11 @@ class EdiConnection(models.Model):
             ("api_key", "API Key"),
             ("oauth2", "OAuth2"),
             ("ssh_key", "SSH Key"),
-            ("custom", "Custom"),
         ],
         string="Authentication",
         required=True,
         default="none",
         tracking=True,
-        help="Custom: implemented by a client module, see Custom Authentication.",
     )
     auth_field_names = fields.Json(
         compute="_compute_auth_field_names",
@@ -192,14 +251,6 @@ class EdiConnection(models.Model):
     )
     ssh_passphrase = fields.Char(string="Key Passphrase", copy=False, help="Leave empty if the key is not encrypted.")
 
-    # custom
-    auth_custom_code = fields.Char(
-        string="Custom Authentication",
-        tracking=True,
-        help="Code of the custom authentication implemented by a client module (see _http_authenticate_custom). "
-        "Username, password and API key are available to the implementation.",
-    )
-
     # client certificate (mutual TLS), combinable with any auth_type
     tls_client_auth = fields.Boolean(
         string="Client Certificate",
@@ -240,6 +291,35 @@ class EdiConnection(models.Model):
         help="One header per line, as in HTTP: Name: value",
     )
 
+    @api.depends(lambda self: list(self._get_advanced_defaults()))
+    def _compute_show_advanced(self):
+        defaults = self._get_advanced_defaults()
+        for connection in self:
+            if any(connection[field] != default for field, default in defaults.items()):
+                connection.show_advanced = True
+
+    @api.model
+    def _get_advanced_defaults(self):
+        """Map the advanced fields (hidden unless ``show_advanced``) to their default value.
+
+        ``show_advanced`` is checked as soon as one of them is changed. Extended by the transport
+        modules for their own advanced fields.
+
+        :edi-hook: framework
+        :rtype: dict[str, Any]
+        """
+        return {
+            "timeout": 30,
+            "file_on_conflict": "fail",
+            "api_key_location": "header",
+            "api_key_name": "Authorization",
+            "api_key_prefix": "Bearer",
+            "oauth2_use_pkce": True,
+            "oauth2_scope": False,
+            "tls_client_auth": False,
+            "http_use_headers": False,
+        }
+
     @api.depends("auth_type", "oauth2_grant_type")
     def _compute_auth_field_names(self):
         auth_fields = self._get_auth_fields()
@@ -254,10 +334,14 @@ class EdiConnection(models.Model):
             connection.oauth2_redirect_uri = urljoin(connection.get_base_url(), OAUTH2_REDIRECT_PATH)
 
     @api.depends("transport")
+    def _compute_transport_file_based(self):
+        for connection in self:
+            connection.transport_file_based = connection._get_transport_info().get("file_based", False)
+
+    @api.depends("transport")
     def _compute_tls_client_auth_supported(self):
         for connection in self:
-            transport = connection._get_transports().get(connection.transport, {})
-            connection.tls_client_auth_supported = transport.get("client_certificate", False)
+            connection.tls_client_auth_supported = connection._get_transport_info().get("client_certificate", False)
 
     @api.depends("tls_client_auth", "tls_client_certificate", "tls_client_key", "tls_client_password")
     def _compute_tls_client_certificate_expiry(self):
@@ -283,8 +367,17 @@ class EdiConnection(models.Model):
                         "schemes": ("ftp", "ftps"),
                         "auth_types": ("none", "basic"),
                         "client_certificate": True,  # optional, default False
+                        "file_based": True,  # optional, default False, see the _file_* methods
                     },
                 }
+
+        A module adding an authentication adds it to the ``auth_types`` of the transports it
+        supports (see ``_http_authenticate``)::
+
+            def _get_transports(self):
+                transports = super()._get_transports()
+                transports["http"]["auth_types"] += ("acme_hmac",)
+                return transports
 
         :edi-hook: framework
         :rtype: dict[str, dict]
@@ -292,17 +385,26 @@ class EdiConnection(models.Model):
         return {
             "http": {
                 "schemes": ("http", "https"),
-                "auth_types": ("none", "basic", "api_key", "oauth2", "custom"),
+                "auth_types": ("none", "basic", "api_key", "oauth2"),
                 "client_certificate": True,
             },
         }
 
+    def _get_transport_info(self):
+        """Return the description of the transport of this connection (see ``_get_transports``).
+
+        :rtype: dict
+        """
+        return self._get_transports().get(self.transport, {}) if self.transport else {}
+
     @api.model
     def _get_auth_fields(self):
-        """Map each ``auth_type`` to the credential fields it uses.
+        """Map each ``auth_type`` to the credential fields it uses, shown in the form.
 
-        ``oauth2_<grant type>`` entries list the extra fields of each OAuth2 grant type.
+        ``oauth2_<grant type>`` entries list the extra fields of each OAuth2 grant type. Extended by
+        a module adding an authentication (see ``_http_authenticate``).
 
+        :edi-hook: client
         :rtype: dict[str, tuple[str]]
         """
         return {
@@ -321,7 +423,6 @@ class EdiConnection(models.Model):
             "oauth2_password": ("username", "password"),
             "oauth2_authorization_code": ("oauth2_authorize_url", "oauth2_redirect_uri", "oauth2_use_pkce"),
             "ssh_key": ("username", "ssh_private_key", "ssh_passphrase"),
-            "custom": ("auth_custom_code", "username", "password", "api_key"),
         }
 
     @api.constrains("transport", "auth_type")
@@ -384,10 +485,6 @@ class EdiConnection(models.Model):
         if auth_types and self.auth_type not in auth_types:
             self.auth_type = auth_types[0]
 
-    @api.model_create_multi
-    def create(self, vals_list):
-        return super().create([self._normalize_vals(vals) for vals in vals_list])
-
     def write(self, vals):
         vals = self._normalize_vals(vals)
         if OAUTH2_TOKEN_FIELDS & vals.keys():
@@ -403,6 +500,10 @@ class EdiConnection(models.Model):
         if vals.get("url"):
             vals = {**vals, "url": vals["url"].strip()}
         return vals
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        return super().create([self._normalize_vals(vals) for vals in vals_list])
 
     def action_test(self):
         self.ensure_one()
@@ -467,7 +568,7 @@ class EdiConnection(models.Model):
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
         return self._http_connect()
 
-    def _edi_receive(self, session, location, *, params=None, method="get", limit=0):
+    def _edi_receive(self, session, location, *, params=None, method="get", pattern=None, limit=0, modified_after=None):
         """Fetch the data available at ``location``.
 
         :edi-hook: framework
@@ -475,10 +576,15 @@ class EdiConnection(models.Model):
         :param str location: endpoint path or remote folder, relative to the connection URL
         :param dict params: query parameters (request based transports)
         :param str method: request method (request based transports)
+        :param str pattern: file name pattern, e.g. ``*.csv`` (file based transports)
         :param int limit: max number of messages to return, 0 for no limit (file based transports)
+        :param datetime modified_after: only the files modified after this date, e.g. the date of
+            the last file processed, when they are left in place (file based transports)
         :rtype: list[EdiMessage]
         """
         self.ensure_one()
+        if self.transport_file_based:
+            return self._file_receive(session, location, pattern=pattern, limit=limit, modified_after=modified_after)
         if self.transport != "http":
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
         return [self._http_request(session, method, location, params=params)]
@@ -498,23 +604,27 @@ class EdiConnection(models.Model):
         :rtype: EdiMessage | None
         """
         self.ensure_one()
+        if self.transport_file_based:
+            return self._file_send(session, location, content, name)
         if self.transport != "http":
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
         headers = {"Content-Type": content_type} if content_type else None
         return self._http_request(session, method, location, params=params, data=content, headers=headers)
 
-    def _edi_acknowledge(self, session, message, success, *, location=None):
+    def _edi_acknowledge(self, session, message, success):
         """Tell the remote system that a received message has been handled.
 
-        File based transports typically move the file to ``location``. Default: nothing to do.
+        File based transports move or delete the file, according to ``file_processed_action`` and
+        ``file_failed_folder``. Default: nothing to do.
 
         :edi-hook: framework
         :param session: a session returned by ``_edi_connect``
         :param EdiMessage message: a message returned by ``_edi_receive``
         :param bool success: whether the message has been processed successfully
-        :param str location: where to move the message, if relevant
         """
         self.ensure_one()
+        if self.transport_file_based:
+            self._file_acknowledge(session, message, success)
 
     def _edi_test(self, session):
         """Check that the session is usable, beyond being opened.
@@ -524,7 +634,7 @@ class EdiConnection(models.Model):
         :raise EdiTransportError: if it is not
         """
         self.ensure_one()
-        if self.transport != "http" or self.auth_type in ("oauth2", "custom"):
+        if self.transport != "http" or self.auth_type == "oauth2":
             # opening the session already proved the credentials (token fetched, login done, ...)
             return
         response = self._http_send_request(session, "get", self._http_url(""))
@@ -537,13 +647,12 @@ class EdiConnection(models.Model):
 
     def _http_connect(self):
         connection = self.sudo()  # credentials are restricted to administrators
-        session = EdiHttpSession()
+        session = requests.Session()
         try:
             if connection.http_use_headers:
                 session.headers.update(connection._http_parse_headers())
             if connection.tls_client_auth:
-                # removed when the session is closed
-                session.cert = session.exit_stack.enter_context(connection._tls_client_certificate_files())
+                session.mount("https://", connection._http_tls_adapter())
             connection._http_authenticate(session)
         except Exception:
             session.close()
@@ -551,7 +660,22 @@ class EdiConnection(models.Model):
         return session
 
     def _http_authenticate(self, session):
-        """Set the credentials of ``auth_type`` on ``session``."""
+        """Set the credentials of ``auth_type`` on ``session``, when it is opened.
+
+        A module adding an authentication specific to one remote system (request signing, login call
+        returning a session cookie, ...) adds it to the ``auth_type`` selection, to the ``auth_types``
+        of the transports (``_get_transports``) and to ``_get_auth_fields`` with its credential
+        fields, then implements it here, calling ``super()`` for the others::
+
+            def _http_authenticate(self, session):
+                if self.auth_type != "acme_hmac":
+                    return super()._http_authenticate(session)
+                session.auth = AcmeHmacAuth(self.sudo().acme_key)  # a requests.auth.AuthBase
+
+        :edi-hook: client
+        :param requests.Session session: the session to authenticate
+        :raise EdiTransportError: if the remote system refuses the credentials
+        """
         connection = self.sudo()
         if connection.auth_type == "basic":
             session.auth = (connection.username or "", connection.password or "")
@@ -563,35 +687,18 @@ class EdiConnection(models.Model):
             else:
                 session.headers[connection.api_key_name] = value
         elif connection.auth_type == "oauth2":
-            session.headers["Authorization"] = f"Bearer {connection._oauth2_get_token(session)}"
-        elif connection.auth_type == "custom":
-            connection._http_authenticate_custom(session)
+            session.headers["Authorization"] = f"Bearer {connection._oauth2_get_token()}"
+        elif connection.auth_type != "none":
+            raise EdiTransportError(self.env._("Authentication %s is not implemented for HTTP.", connection.auth_type))
 
-    def _http_authenticate_custom(self, session):
-        """Authenticate ``session`` for a connection with ``auth_type = custom``.
+    def _http_tls_adapter(self):
+        """Adapter of a ``requests.Session`` presenting the client certificate (mutual TLS).
 
-        For authentications specific to one remote system: request signing, login call returning a
-        session cookie, provider specific token, ... Called with ``sudo()`` when the session is
-        opened, override it for your ``auth_custom_code`` and call ``super()`` for the others::
-
-            def _http_authenticate_custom(self, session):
-                if self.auth_custom_code != "acme_hmac":
-                    return super()._http_authenticate_custom(session)
-                session.auth = AcmeHmacAuth(self.api_key, self.password)  # a requests.auth.AuthBase
-
-        ``username``, ``password`` and ``api_key`` are available to store the credentials.
-
-        :edi-hook: client
-        :param EdiHttpSession session: the session to authenticate, a ``requests.Session``
-        :raise EdiTransportError: if the remote system refuses the credentials
+        :rtype: requests.adapters.HTTPAdapter
         """
-        raise EdiTransportError(
-            self.env._(
-                "No implementation of custom authentication %(code)s for connection %(name)s.",
-                code=self.auth_custom_code,
-                name=self.name,
-            )
-        )
+        adapter = HTTPAdapter()
+        adapter.poolmanager.connection_pool_kw["ssl_context"] = self._tls_ssl_context()
+        return adapter
 
     def _http_parse_headers(self):
         """Parse ``http_headers``, one ``Name: value`` per line.
@@ -631,7 +738,7 @@ class EdiConnection(models.Model):
         if response.status_code == 401 and self.auth_type == "oauth2":
             # the cached token may have been revoked before its expiry: renew it once
             self._oauth2_reset_token()
-            session.headers["Authorization"] = f"Bearer {self._oauth2_get_token(session)}"
+            session.headers["Authorization"] = f"Bearer {self._oauth2_get_token()}"
             response = self._http_send_request(session, method, url, **kwargs)
         try:
             response.raise_for_status()
@@ -645,13 +752,230 @@ class EdiConnection(models.Model):
         )
 
     # ------------------------------------------------------------
+    # File based transports (FTP, SFTP, ...)
+    # ------------------------------------------------------------
+    # The transport modules implement the _file_* primitives below, the logic (sorting,
+    # filtering, temporary upload, conflicts, ...) is common to all of them.
+
+    def _file_root(self):
+        """Folder of the URL, all the locations are relative to it.
+
+        :return: the path of the URL (``sftp://host/acme``: ``/acme``, ``sftp://host/``: ``/``), or
+            ``.`` (the login directory of the user) if it has none (``sftp://host``)
+        """
+        path = urlsplit(self.url).path
+        return posixpath.normpath(path) if path else "."
+
+    def _file_path(self, location, name=None):
+        """Remote path of ``location`` (and ``name``), relative to the folder of the URL.
+
+        :return: an absolute path, or a path relative to the login directory if the URL has no path
+        :raise EdiTransportError: if the path is outside of the folder of the URL (e.g. with ``..``),
+            or if ``name`` is not a plain file name
+        """
+        root = self._file_root()
+        path = posixpath.normpath(posixpath.join(root, (location or "").lstrip("/")))
+        if name is not None:
+            if name in ("", ".", "..") or "/" in name or "\0" in name:
+                raise EdiTransportError(self.env._("%s is not a valid file name.", repr(name)))
+            path = posixpath.normpath(posixpath.join(path, name))
+        if root == ".":
+            inside = path != ".." and not path.startswith("../")
+        else:
+            inside = path == root or path.startswith(root.rstrip("/") + "/")
+        if not inside:
+            raise EdiTransportError(
+                self.env._(
+                    "%(path)s is outside of the folder %(root)s of connection %(name)s.",
+                    path=path,
+                    root=root,
+                    name=self.name,
+                )
+            )
+        return path
+
+    def _file_receive(self, session, location, *, pattern=None, limit=0, modified_after=None):
+        folder = self._file_path(location)
+        files = self._file_list(session, folder)
+        if pattern:
+            files = [(name, meta) for name, meta in files if fnmatch.fnmatch(name, pattern)]
+        if modified_after:
+            # files without date are kept: better received twice than never
+            files = [(name, meta) for name, meta in files if not meta.get("modify") or meta["modify"] > modified_after]
+        # the processed files leaving the folder, the most recent ones first; otherwise the oldest ones
+        # first, the caller asking for the ones after the last processed one (modified_after)
+        files = self._file_sort(files, newest_first=self.file_processed_action != "keep")
+        if limit:
+            files = files[:limit]
+        messages = []
+        for name, meta in files:
+            path = posixpath.normpath(posixpath.join(folder, name))
+            messages.append(EdiMessage(name=name, content=self._file_read(session, path), ref=path, meta=meta))
+        return messages
+
+    def _file_send(self, session, location, content, name):
+        if not name:
+            raise EdiTransportError(self.env._("A file name is required to send a file."))
+        path = self._file_path(location, name)
+        replace = self._file_prepare_target(session, path)
+        # upload under a temporary name, so that the remote system never picks up a partial file
+        uploading_path = f"{path}.{secrets.token_urlsafe(8)}.filepart"
+        try:
+            self._file_write(session, uploading_path, content)
+            if replace:
+                self._file_replace(session, uploading_path, path)
+            else:
+                self._file_rename(session, uploading_path, path)
+        except EdiTransportError:
+            self._file_delete_quietly(session, uploading_path)  # do not leave a partial upload behind
+            raise
+
+    def _file_acknowledge(self, session, message, success):
+        if success and self.file_processed_action == "delete":
+            self._file_delete(session, message.ref)
+            return
+        if self.file_processed_action != "move":
+            return  # left in place: once processed (keep), or to be retried (failed)
+        folder = self.file_success_folder if success else self.file_failed_folder
+        if not folder:
+            return  # failed, without failed folder: left in place, to be retried
+        path = self._file_path(self._file_processed_location(message, folder), message.name)
+        if self._file_prepare_target(session, path):
+            self._file_replace(session, message.ref, path)
+        else:
+            self._file_rename(session, message.ref, path)
+
+    def _file_processed_location(self, message, folder):
+        """Location of ``folder`` (success or failed folder) for a received file.
+
+        :return: ``folder`` relative to the folder of the file, or as is if it starts with ``/``,
+            relative to the path of the URL (as expected by ``_file_path``)
+        """
+        if folder.startswith("/"):
+            return folder
+        file_folder = posixpath.dirname(message.ref) or "."
+        return posixpath.join(posixpath.relpath(file_folder, self._file_root()), folder)
+
+    def _file_prepare_target(self, session, path):
+        """Make room for a file at ``path``, according to ``file_on_conflict``.
+
+        :return: whether a file exists at ``path`` and must be replaced (with ``_file_replace``)
+        :rtype: bool
+        :raise EdiTransportError: if a file exists and ``file_on_conflict`` is ``fail``
+        """
+        if not self._file_exists(session, path):
+            return False
+        if self.file_on_conflict == "replace":
+            return True
+        if self.file_on_conflict == "rename":
+            self._file_rename(session, path, f"{path}-{datetime.now(UTC):%Y%m%d-%H%M%S}-utc.old")
+            return False
+        raise EdiTransportError(self.env._("File %s already exists on the remote system.", path))
+
+    def _file_sort(self, files, newest_first):
+        """Sort the listed files by date when the transport gives it, by name otherwise.
+
+        :param list[tuple[str, dict]] files: as returned by ``_file_list``
+        :param bool newest_first: most recent first, or oldest first
+        :rtype: list[tuple[str, dict]]
+        """
+        if all(meta.get("modify") for _name, meta in files):
+            return sorted(files, key=lambda file: (file[1]["modify"], file[0]), reverse=newest_first)
+        return sorted(files, reverse=newest_first)
+
+    def _file_delete_quietly(self, session, path):
+        """Delete ``path`` if possible, for a cleanup that must not hide the original error."""
+        try:
+            self._file_delete(session, path)
+        except EdiTransportError as e:
+            _logger.warning("EDI connection %s: could not delete %s: %s", self.id, path, e)
+
+    def _file_list(self, session, path):
+        """List the files (not the folders) of the remote folder ``path``, in any order.
+
+        The caller filters, sorts (most recent first) and limits them.
+
+        :edi-hook: framework
+        :return: the (file name, meta) tuples, meta being transport specific, with if possible
+            ``size`` (int) and ``modify`` (aware datetime of the last modification, to sort them)
+        :rtype: list[tuple[str, dict]]
+        :raise EdiTransportError: on any transport error
+        """
+        raise NotImplementedError(f"Transport {self.transport} is not file based")
+
+    def _file_exists(self, session, path):
+        """Return whether the remote file ``path`` exists.
+
+        :edi-hook: framework
+        :rtype: bool
+        :raise EdiTransportError: on any transport error
+        """
+        folder, name = posixpath.split(path)
+        return any(file_name == name for file_name, _meta in self._file_list(session, folder))
+
+    def _file_read(self, session, path):
+        """Return the content of the remote file ``path``.
+
+        :edi-hook: framework
+        :rtype: bytes
+        :raise EdiTransportError: on any transport error
+        """
+        raise NotImplementedError(f"Transport {self.transport} is not file based")
+
+    def _file_write(self, session, path, content):
+        """Write ``content`` to the remote file ``path``, replacing it if it exists.
+
+        :edi-hook: framework
+        :param bytes content: content of the file
+        :raise EdiTransportError: on any transport error
+        """
+        raise NotImplementedError(f"Transport {self.transport} is not file based")
+
+    def _file_rename(self, session, path, new_path):
+        """Rename (move) the remote file ``path`` to ``new_path``.
+
+        :edi-hook: framework
+        :raise EdiTransportError: on any transport error
+        """
+        raise NotImplementedError(f"Transport {self.transport} is not file based")
+
+    def _file_replace(self, session, path, target):
+        """Move the remote file ``path`` over the existing file ``target``.
+
+        Default: ``target`` is first renamed aside, and deleted once ``path`` took its place (or put
+        back if that fails), so that it is never lost; but ``target`` is missing for an instant.
+        Override it with an atomic rename when the transport has one (e.g. SFTP posix-rename).
+
+        :edi-hook: framework
+        :raise EdiTransportError: on any transport error
+        """
+        backup_path = f"{target}.{secrets.token_urlsafe(8)}.replaced"
+        self._file_rename(session, target, backup_path)
+        try:
+            self._file_rename(session, path, target)
+        except EdiTransportError:
+            try:
+                self._file_rename(session, backup_path, target)
+            except EdiTransportError as e:
+                _logger.error("EDI connection %s: could not restore %s from %s: %s", self.id, target, backup_path, e)
+            raise
+        self._file_delete_quietly(session, backup_path)
+
+    def _file_delete(self, session, path):
+        """Delete the remote file ``path``.
+
+        :edi-hook: framework
+        :raise EdiTransportError: on any transport error
+        """
+        raise NotImplementedError(f"Transport {self.transport} is not file based")
+
+    # ------------------------------------------------------------
     # OAuth2
     # ------------------------------------------------------------
 
-    def _oauth2_get_token(self, session=None):
+    def _oauth2_get_token(self):
         """Return a valid OAuth2 access token, fetching a new one if the cached one expired.
 
-        :param EdiHttpSession session: session used to reach the token endpoint (client certificate)
         :rtype: str
         :raise EdiTransportError: if the token endpoint refuses the credentials
         """
@@ -674,13 +998,12 @@ class EdiConnection(models.Model):
             payload = {"grant_type": connection.oauth2_grant_type, "scope": connection.oauth2_scope}
             if connection.oauth2_grant_type == "password":
                 payload.update(username=connection.username, password=connection.password)
-        return connection._oauth2_request_token(payload, session)
+        return connection._oauth2_request_token(payload)
 
-    def _oauth2_request_token(self, payload, session=None):
+    def _oauth2_request_token(self, payload):
         """Call the token endpoint with ``payload`` and store the tokens it answers.
 
         :param dict payload: grant specific parameters, the client credentials are added
-        :param EdiHttpSession session: session used to reach the token endpoint (client certificate)
         :return: the access token
         :rtype: str
         :raise EdiTransportError: if the token endpoint refuses the request
@@ -700,17 +1023,14 @@ class EdiConnection(models.Model):
             connection.id,
             connection.oauth2_token_url,
         )
-        with contextlib.ExitStack() as stack:
-            if session is None:
-                session = stack.enter_context(EdiHttpSession())
-                if connection.tls_client_auth:
-                    session.cert = stack.enter_context(connection._tls_client_certificate_files())
+        # a dedicated session: the one of the transport carries the resource credentials, not these
+        with requests.Session() as session:
+            if connection.tls_client_auth:
+                session.mount("https://", connection._http_tls_adapter())
             try:
-                # a dedicated request: the session headers carry the resource credentials, not these
-                response = requests.post(
+                response = session.post(
                     connection.oauth2_token_url,
                     data={key: value for key, value in payload.items() if value},
-                    cert=session.cert,
                     timeout=connection.timeout,
                 )
                 response.raise_for_status()
@@ -810,6 +1130,20 @@ class EdiConnection(models.Model):
         if not key:
             raise ValueError(self.env._("No private key found."))
         return certificates, key
+
+    def _tls_ssl_context(self):
+        """SSL context verifying the server, and presenting the client certificate (``tls_client_auth``).
+
+        The certificate is loaded in memory: its temporary files are removed right away.
+
+        :rtype: ssl.SSLContext
+        """
+        self.ensure_one()
+        context = ssl.create_default_context()
+        if self.tls_client_auth:
+            with self._tls_client_certificate_files() as (cert_path, key_path):
+                context.load_cert_chain(cert_path, key_path)
+        return context
 
     @contextlib.contextmanager
     def _tls_client_certificate_files(self):

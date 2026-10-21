@@ -1,7 +1,9 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 import base64
+import contextlib
 import hashlib
 import os
+import ssl
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -71,7 +73,7 @@ class TestEdiConnectionAuth(BaseCommon):
         calls = []
 
         def request(session, method, url, **kwargs):
-            calls.append((session, dict(kwargs, cert=session.cert)))
+            calls.append((session, kwargs))
             return _response()
 
         with (
@@ -79,9 +81,10 @@ class TestEdiConnectionAuth(BaseCommon):
             self.connection._edi_connect() as session,
         ):
             self.connection._edi_receive(session, "orders")
-            cert = session.cert
+            adapter = session.get_adapter("https://api.example.com/v1")
+            ssl_context = adapter.poolmanager.connection_pool_kw.get("ssl_context")
         self.assertEqual(calls[0][0], session)
-        return session, calls[0][1], cert
+        return session, calls[0][1], ssl_context
 
     # ------------------------------------------------------------
     # Extra headers
@@ -123,10 +126,20 @@ class TestEdiConnectionAuth(BaseCommon):
             }
         )
         self.assertEqual(self.connection.tls_client_certificate_expiry, self.not_after.replace(tzinfo=None))
-        _session, kwargs, (cert_path, key_path) = self._receive()
-        self.assertEqual(kwargs["cert"], (cert_path, key_path))
-        # the files only live as long as the session
-        self.assertFalse(os.path.exists(cert_path) or os.path.exists(key_path))
+        files = []
+        original = type(self.connection)._tls_client_certificate_files
+
+        @contextlib.contextmanager
+        def certificate_files(connection):
+            with original(connection) as paths:
+                files.extend(paths)
+                yield paths
+
+        with patch.object(type(self.connection), "_tls_client_certificate_files", certificate_files):
+            _session, _kwargs, ssl_context = self._receive()
+        self.assertIsInstance(ssl_context, ssl.SSLContext, "the certificate is presented by the HTTPS adapter")
+        self.assertTrue(files)
+        self.assertFalse(any(os.path.exists(path) for path in files), "loaded in memory: no file left")
 
     def test_client_certificate_files_content(self):
         encrypted_key = self.key.private_bytes(
@@ -159,8 +172,8 @@ class TestEdiConnectionAuth(BaseCommon):
                 "tls_client_password": "secret",
             }
         )
-        _session, kwargs, _cert = self._receive()
-        self.assertTrue(kwargs["cert"])
+        _session, _kwargs, ssl_context = self._receive()
+        self.assertIsInstance(ssl_context, ssl.SSLContext)
 
         with self.assertRaises(ValidationError):
             self.connection.tls_client_password = "wrong"
@@ -174,22 +187,20 @@ class TestEdiConnectionAuth(BaseCommon):
             self.connection.write({"tls_client_auth": True})
 
     # ------------------------------------------------------------
-    # Custom authentication
+    # Extension
     # ------------------------------------------------------------
 
-    def test_custom_auth(self):
-        self.connection.write({"auth_type": "custom", "auth_custom_code": "acme_hmac", "api_key": "K3Y"})
-        with self.assertRaises(EdiTransportError):  # no implementation
-            self._receive()
+    def test_authentication_extension(self):
+        """A module adding an authentication implements it in _http_authenticate."""
 
-        def _http_authenticate_custom(connection, session):
-            if connection.auth_custom_code != "acme_hmac":
-                return super(EdiConnection, connection)._http_authenticate_custom(session)
-            session.headers["X-Signature"] = f"signed with {connection.api_key}"
+        def _http_authenticate(connection, session):
+            if connection.auth_type != "none":  # stands for the auth_type added by the module
+                return super(EdiConnection, connection)._http_authenticate(session)
+            session.headers["X-Signature"] = "signed"
 
-        with patch.object(EdiConnection, "_http_authenticate_custom", _http_authenticate_custom):
+        with patch.object(EdiConnection, "_http_authenticate", _http_authenticate):
             session, _kwargs, _cert = self._receive()
-        self.assertEqual(session.headers["X-Signature"], "signed with K3Y")
+        self.assertEqual(session.headers["X-Signature"], "signed")
 
     # ------------------------------------------------------------
     # OAuth2 authorization code
@@ -228,7 +239,7 @@ class TestEdiConnectionAuth(BaseCommon):
         self.assertEqual((params["code_challenge"], params["code_challenge_method"]), (challenge, "S256"))
 
         token = {"access_token": "A1", "refresh_token": "R1", "expires_in": 3600}
-        with patch.object(requests, "post", return_value=_response(json_data=token)) as post:
+        with patch.object(requests.Session, "post", return_value=_response(json_data=token)) as post:
             self.connection._oauth2_authorization_callback(params["state"], "THE_CODE")
         self.assertEqual(
             post.call_args.kwargs["data"],
@@ -271,7 +282,7 @@ class TestEdiConnectionAuth(BaseCommon):
         self._setup_authorization_code()
         self.connection.sudo().write({"oauth2_refresh_token": "R1"})
         # no rotation: the refresh token is kept
-        with patch.object(requests, "post", return_value=_response(json_data={"access_token": "A2"})) as post:
+        with patch.object(requests.Session, "post", return_value=_response(json_data={"access_token": "A2"})) as post:
             self.assertEqual(self.connection._oauth2_get_token(), "A2")
         self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "refresh_token")
         self.assertEqual(post.call_args.kwargs["data"]["refresh_token"], "R1")
@@ -280,14 +291,14 @@ class TestEdiConnectionAuth(BaseCommon):
         # rotation
         self.connection._oauth2_reset_token()
         token = {"access_token": "A3", "refresh_token": "R2"}
-        with patch.object(requests, "post", return_value=_response(json_data=token)):
+        with patch.object(requests.Session, "post", return_value=_response(json_data=token)):
             self.connection._oauth2_get_token()
         self.assertEqual(self.connection.oauth2_refresh_token, "R2")
 
         # revoked: the user has to connect again
         self.connection._oauth2_reset_token()
         with (
-            patch.object(requests, "post", return_value=_response(400, json_data={"error": "invalid_grant"})),
+            patch.object(requests.Session, "post", return_value=_response(400, json_data={"error": "invalid_grant"})),
             self.assertRaisesRegex(EdiTransportError, "click on Connect again"),
         ):
             self.connection._oauth2_get_token()
