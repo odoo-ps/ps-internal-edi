@@ -69,7 +69,7 @@ class EdiConnection(models.Model):
     All the authentications and their credential fields are defined here, in ``edi_base``, so that
     transport modules only declare which ones they accept and use them: the credentials part of
     the form is never overridden (see ``_get_auth_fields``).
-    What is exchanged (format, endpoint/folder, mapping) belongs to the flows, not to the connection.
+    What is exchanged (format, endpoint/folder, mapping) belongs to the integrations, not to the connection.
 
     Transport API, the same for every transport (like ``ir.mail_server.connect`` / ``send_email``)::
 
@@ -143,9 +143,9 @@ class EdiConnection(models.Model):
         default="move",
         required=True,
         tracking=True,
-        help="Incoming flows only: what to do with a received file once processed successfully (a failed one is "
+        help="Incoming integrations only: what to do with a received file once processed successfully (a failed one is "
         "moved to the failed folder with Move, left in place otherwise). The files "
-        "sent by Odoo (outgoing flows) are not affected: once uploaded, they belong to the remote system.\n"
+        "sent by Odoo (outgoing integrations) are not affected: once uploaded, they belong to the remote system.\n"
         "When the files are moved or deleted, the most recent ones are received first. When they are left in "
         "place, the oldest ones are received first, and only the files more recent than the last processed one.",
     )
@@ -153,14 +153,14 @@ class EdiConnection(models.Model):
         string="Success Folder",
         default="done",
         tracking=True,
-        help="Incoming flows only: where to move the received files processed successfully: relative to the "
+        help="Incoming integrations only: where to move the received files processed successfully: relative to the "
         "folder of the file (e.g. done for in/done), or to the path of the URL if it starts with /.",
     )
     file_failed_folder = fields.Char(
         string="Failed Folder",
         default="error",
         tracking=True,
-        help="Incoming flows only, when the processed files are moved: where to move the received files whose "
+        help="Incoming integrations only, when the processed files are moved: where to move the received files whose "
         "processing failed: relative to the folder of the file (e.g. error for in/error), or to the path of the "
         "URL if it starts with /. Leave empty to leave them in place: they are received again, to be retried, on "
         "the next run. When the processed files are deleted or left in place, the failed ones are left in place.",
@@ -568,12 +568,12 @@ class EdiConnection(models.Model):
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
         return self._http_connect()
 
-    def _edi_receive(self, session, location, *, params=None, method="get", pattern=None, limit=0, modified_after=None):
-        """Fetch the data available at ``location``.
+    def _edi_receive(self, session, path, *, params=None, method="get", pattern=None, limit=0, modified_after=None):
+        """Fetch the data available at ``path``.
 
         :edi-hook: framework
         :param session: a session returned by ``_edi_connect``
-        :param str location: endpoint path or remote folder, relative to the connection URL
+        :param str path: endpoint path or remote folder, relative to the connection URL
         :param dict params: query parameters (request based transports)
         :param str method: request method (request based transports)
         :param str pattern: file name pattern, e.g. ``*.csv`` (file based transports)
@@ -584,18 +584,18 @@ class EdiConnection(models.Model):
         """
         self.ensure_one()
         if self.transport_file_based:
-            return self._file_receive(session, location, pattern=pattern, limit=limit, modified_after=modified_after)
+            return self._file_receive(session, path, pattern=pattern, limit=limit, modified_after=modified_after)
         if self.transport != "http":
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
-        return [self._http_request(session, method, location, params=params)]
+        return [self._http_request(session, method, path, params=params)]
 
-    def _edi_send(self, session, location, content, *, name=None, params=None, method="post", content_type=None):
-        """Send ``content`` to ``location``.
+    def _edi_send(self, session, path, raw, *, name=None, params=None, method="post", content_type=None):
+        """Send ``raw`` to ``path``.
 
         :edi-hook: framework
         :param session: a session returned by ``_edi_connect``
-        :param str location: endpoint path or remote folder, relative to the connection URL
-        :param bytes content: payload to send
+        :param str path: endpoint path or remote folder, relative to the connection URL
+        :param bytes raw: the data to send, as bytes
         :param str name: file name (file based transports)
         :param dict params: query parameters (request based transports)
         :param str method: request method (request based transports)
@@ -605,11 +605,11 @@ class EdiConnection(models.Model):
         """
         self.ensure_one()
         if self.transport_file_based:
-            return self._file_send(session, location, content, name)
+            return self._file_send(session, path, raw, name)
         if self.transport != "http":
             raise NotImplementedError(f"Transport {self.transport} is not implemented")
         headers = {"Content-Type": content_type} if content_type else None
-        return self._http_request(session, method, location, params=params, data=content, headers=headers)
+        return self._http_request(session, method, path, params=params, data=raw, headers=headers)
 
     def _edi_acknowledge(self, session, message, success):
         """Tell the remote system that a received message has been handled.
@@ -639,7 +639,9 @@ class EdiConnection(models.Model):
             return
         response = self._http_send_request(session, "get", self._http_url(""))
         if response.status_code in (401, 403):
-            raise EdiTransportError(f"{response.status_code} {response.reason}", response.content)
+            raise EdiTransportError(
+                f"{response.status_code} {response.reason}", response.content, status=response.status_code
+            )
 
     # ------------------------------------------------------------
     # HTTP
@@ -717,8 +719,8 @@ class EdiConnection(models.Model):
             headers[name] = value.strip()
         return headers
 
-    def _http_url(self, location):
-        return urljoin(self.url, location.strip()) if location else self.url
+    def _http_url(self, path):
+        return urljoin(self.url, path.strip()) if path else self.url
 
     def _http_send_request(self, session, method, url, **kwargs):
         try:
@@ -727,13 +729,13 @@ class EdiConnection(models.Model):
             # no answer at all (DNS, timeout, TLS, ...)
             raise EdiTransportError(str(e)) from e
 
-    def _http_request(self, session, method, location, **kwargs):
-        """Send a request to ``location`` and return the answer, raising on HTTP errors.
+    def _http_request(self, session, method, path, **kwargs):
+        """Send a request to ``path`` and return the answer, raising on HTTP errors.
 
         :rtype: EdiMessage
         :raise EdiTransportError: on network or HTTP error
         """
-        url = self._http_url(location)
+        url = self._http_url(path)
         response = self._http_send_request(session, method, url, **kwargs)
         if response.status_code == 401 and self.auth_type == "oauth2":
             # the cached token may have been revoked before its expiry: renew it once
@@ -743,10 +745,10 @@ class EdiConnection(models.Model):
         try:
             response.raise_for_status()
         except requests.exceptions.HTTPError as e:
-            raise EdiTransportError(str(e), response.content) from e
+            raise EdiTransportError(str(e), response.content, status=response.status_code) from e
         return EdiMessage(
             name=urlsplit(url).path.rsplit("/", 1)[-1] or url,
-            content=response.content,
+            raw=response.content,
             ref=url,
             meta={"status": response.status_code, "content_type": response.headers.get("Content-Type")},
         )
@@ -758,7 +760,7 @@ class EdiConnection(models.Model):
     # filtering, temporary upload, conflicts, ...) is common to all of them.
 
     def _file_root(self):
-        """Folder of the URL, all the locations are relative to it.
+        """Folder of the URL, all the paths are relative to it.
 
         :return: the path of the URL (``sftp://host/acme``: ``/acme``, ``sftp://host/``: ``/``), or
             ``.`` (the login directory of the user) if it has none (``sftp://host``)
@@ -766,36 +768,36 @@ class EdiConnection(models.Model):
         path = urlsplit(self.url).path
         return posixpath.normpath(path) if path else "."
 
-    def _file_path(self, location, name=None):
-        """Remote path of ``location`` (and ``name``), relative to the folder of the URL.
+    def _file_path(self, path, name=None):
+        """Remote path of ``path`` (and ``name``), relative to the folder of the URL.
 
         :return: an absolute path, or a path relative to the login directory if the URL has no path
         :raise EdiTransportError: if the path is outside of the folder of the URL (e.g. with ``..``),
             or if ``name`` is not a plain file name
         """
         root = self._file_root()
-        path = posixpath.normpath(posixpath.join(root, (location or "").lstrip("/")))
+        remote_path = posixpath.normpath(posixpath.join(root, (path or "").lstrip("/")))
         if name is not None:
             if name in ("", ".", "..") or "/" in name or "\0" in name:
                 raise EdiTransportError(self.env._("%s is not a valid file name.", repr(name)))
-            path = posixpath.normpath(posixpath.join(path, name))
+            remote_path = posixpath.normpath(posixpath.join(remote_path, name))
         if root == ".":
-            inside = path != ".." and not path.startswith("../")
+            inside = remote_path != ".." and not remote_path.startswith("../")
         else:
-            inside = path == root or path.startswith(root.rstrip("/") + "/")
+            inside = remote_path == root or remote_path.startswith(root.rstrip("/") + "/")
         if not inside:
             raise EdiTransportError(
                 self.env._(
                     "%(path)s is outside of the folder %(root)s of connection %(name)s.",
-                    path=path,
+                    path=remote_path,
                     root=root,
                     name=self.name,
                 )
             )
-        return path
+        return remote_path
 
-    def _file_receive(self, session, location, *, pattern=None, limit=0, modified_after=None):
-        folder = self._file_path(location)
+    def _file_receive(self, session, path, *, pattern=None, limit=0, modified_after=None):
+        folder = self._file_path(path)
         files = self._file_list(session, folder)
         if pattern:
             files = [(name, meta) for name, meta in files if fnmatch.fnmatch(name, pattern)]
@@ -809,23 +811,23 @@ class EdiConnection(models.Model):
             files = files[:limit]
         messages = []
         for name, meta in files:
-            path = posixpath.normpath(posixpath.join(folder, name))
-            messages.append(EdiMessage(name=name, content=self._file_read(session, path), ref=path, meta=meta))
+            file_path = posixpath.normpath(posixpath.join(folder, name))
+            messages.append(EdiMessage(name=name, raw=self._file_read(session, file_path), ref=file_path, meta=meta))
         return messages
 
-    def _file_send(self, session, location, content, name):
+    def _file_send(self, session, path, raw, name):
         if not name:
             raise EdiTransportError(self.env._("A file name is required to send a file."))
-        path = self._file_path(location, name)
-        replace = self._file_prepare_target(session, path)
+        target = self._file_path(path, name)
+        replace = self._file_prepare_target(session, target)
         # upload under a temporary name, so that the remote system never picks up a partial file
-        uploading_path = f"{path}.{secrets.token_urlsafe(8)}.filepart"
+        uploading_path = f"{target}.{secrets.token_urlsafe(8)}.filepart"
         try:
-            self._file_write(session, uploading_path, content)
+            self._file_write(session, uploading_path, raw)
             if replace:
-                self._file_replace(session, uploading_path, path)
+                self._file_replace(session, uploading_path, target)
             else:
-                self._file_rename(session, uploading_path, path)
+                self._file_rename(session, uploading_path, target)
         except EdiTransportError:
             self._file_delete_quietly(session, uploading_path)  # do not leave a partial upload behind
             raise
@@ -839,14 +841,14 @@ class EdiConnection(models.Model):
         folder = self.file_success_folder if success else self.file_failed_folder
         if not folder:
             return  # failed, without failed folder: left in place, to be retried
-        path = self._file_path(self._file_processed_location(message, folder), message.name)
+        path = self._file_path(self._file_processed_path(message, folder), message.name)
         if self._file_prepare_target(session, path):
             self._file_replace(session, message.ref, path)
         else:
             self._file_rename(session, message.ref, path)
 
-    def _file_processed_location(self, message, folder):
-        """Location of ``folder`` (success or failed folder) for a received file.
+    def _file_processed_path(self, message, folder):
+        """Path of ``folder`` (success or failed folder) for a received file.
 
         :return: ``folder`` relative to the folder of the file, or as is if it starts with ``/``,
             relative to the path of the URL (as expected by ``_file_path``)
@@ -914,7 +916,7 @@ class EdiConnection(models.Model):
         return any(file_name == name for file_name, _meta in self._file_list(session, folder))
 
     def _file_read(self, session, path):
-        """Return the content of the remote file ``path``.
+        """Return the data of the remote file ``path``, as bytes.
 
         :edi-hook: framework
         :rtype: bytes
@@ -922,11 +924,11 @@ class EdiConnection(models.Model):
         """
         raise NotImplementedError(f"Transport {self.transport} is not file based")
 
-    def _file_write(self, session, path, content):
-        """Write ``content`` to the remote file ``path``, replacing it if it exists.
+    def _file_write(self, session, path, raw):
+        """Write ``raw`` to the remote file ``path``, replacing it if it exists.
 
         :edi-hook: framework
-        :param bytes content: content of the file
+        :param bytes raw: the data of the file
         :raise EdiTransportError: on any transport error
         """
         raise NotImplementedError(f"Transport {self.transport} is not file based")

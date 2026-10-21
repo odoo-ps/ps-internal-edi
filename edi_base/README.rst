@@ -7,8 +7,9 @@ The terms used here are defined in the `nomenclature <../doc/nomenclature.rst>`_
 points in the `developer guide <../doc/developer_guide.rst>`_.
 
 .. note::
-    Being rebuilt for 20.0: this version contains the connections. The flows (format, field
-    mapping, triggers, queue, runs) come next.
+    Being rebuilt for 20.0: this version contains the connections, the integrations with their queue, the
+    JSON format and the custom mapper. Other formats and mappers are modules (``edi_format_csv``,
+    ``edi_format_xml``, ``edi_mapper_server_action``). The on change and webhook triggers come next.
 
 -----------
 Connections
@@ -78,8 +79,8 @@ URL
 
 The URL holds the scheme of the transport, the server, its port, and a base path:
 
--   ``https://api.example.com/v1``: the endpoints of the flows are relative to it
--   ``sftp://files.example.com:2222/acme``: the folders of the flows are relative to ``/acme``
+-   ``https://api.example.com/v1``: the endpoints of the integrations are relative to it
+-   ``sftp://files.example.com:2222/acme``: the folders of the integrations are relative to ``/acme``
 -   ``sftp://files.example.com``: without path, the folders are relative to the login directory
 
 OAuth2 authorization code
@@ -94,6 +95,91 @@ For the APIs where a user gives Odoo access (Microsoft 365, Google, Xero, Exact 
 
 The tokens are then renewed automatically. If the access is revoked, the errors ask to click on
 *Connect* again.
+
+-----
+Integrations
+-----
+
+Menu **EDI ▸ Integrations**. An incoming integration receives the data of a **remote object** (menu
+*EDI ▸ Configuration ▸ Remote Objects*: a type of data of the remote system, e.g. Customer, Invoice,
+Case), written in Odoo models (the **Odoo model** of the integration by default, the mapper can write
+others). An outgoing integration sends records of an **Odoo model**, linked to a remote object by
+default (optional, the mapper can choose another one; without it, the records are sent without being
+linked). The remote object holds the **links** between the external IDs
+and the Odoo records (menu *EDI ▸ Configuration ▸ Links*), like ``ir.model.data`` for the XML IDs.
+The integrations of an object share its links: the customers imported by one integration are
+updated, not duplicated, by another one, and the IDs of the exported customers are known to the
+import. Objects and models are not one to one: companies and persons of a remote system can be two
+objects, both in Contacts; a remote case can be received as a lead or as a partner, by two
+integrations of the same object.
+
+Integrations run in the background. A trigger only queues a **synchronization** (menu *EDI ▸
+Queue*), run by the *EDI: Queue Manager* cron, the highest *Priority* first:
+
+-   **Triggers** (tab *Triggers*): *Run Now* (with the highest priority), and *Schedule*: one or several
+    scheduled actions of the integration, listed in the tab (start, period, options as a JSON object
+    given to the synchronizations, active). A banner warns when no trigger runs the integration.
+-   **Collect**: receives
+
+    -   incoming: the records received at the path (endpoint or folder). A record received
+        twice in the same data is kept once, with its last data. Received files are moved or
+        deleted once received.
+    -   incoming, when the endpoint is the one of a record (``customers/{external_id}``): every
+        record already linked, to fetch its data again
+    -   outgoing: the records of the domain (tab *Records*), all of them or the ones never sent,
+        except the ones already waiting
+-   **Process**. Incoming, without *Use Queue* (tab *Processing*), the collect applies the records
+    received itself (collect and process); with it, it queues them in process synchronizations of
+    *Queue Batch Size* records, applied one at a time (collect, then process). Outgoing integrations
+    always queue the records to send. The *Integration Batch Size* (tab *Path*) is the limit of the
+    remote system: e.g. synchronizations of 100 records sent 10 per call, 1 per call
+    (``customers/{external_id}``), or 0 for no limit (files). Incoming: the data of the records is
+    fetched first when the endpoint is the one of a record, then the mapper says what to do with them
+    (create, update, delete, call a method), and the records are linked to their external ID.
+    Outgoing: the records are converted by the mapper, and sent. A call refused as a whole is sent
+    again by halves, to find the faulty records.
+
+An integration can hand the records it processed to the next one (*Then Run*):
+
+-   list, then fetch: an integration receives the list of the customers (``customers``), with *No Mapping*
+    if the list only holds their IDs; the next integration fetches each of them
+    (``customers/{external_id}``) and creates or updates them. Run alone, the second integration fetches
+    again every linked customer: the update integration.
+-   receive, then send: the records received by an integration are sent by an outgoing integration of the same
+    model, if they match its domain.
+
+A record that fails does not fail the others: the failed records are queued again (in a child
+synchronization, holding the data received: it is not received again), retried later (*Retry Delay*,
+doubled each time) until the *Maximum Attempts*, then listed in **Failed Records** (menu *EDI ▸ Failed
+Records*), with their errors, the data received and what the mapper wanted to do, where they can be
+retried. When the remote system cannot be reached (no answer, 502, 503, 504, 429), the records wait without
+counting an attempt. After *Pause After* such errors in a row (5 by default, tab *Processing*), the
+integration is **paused**: the administrators are notified, a red banner shows it, and one synchronization
+is tried every hour until the server answers again (or click **Resume**).
+Retrying cannot help when the integration is not configured correctly (e.g. a mapper returning
+an invalid result) or when the remote system refuses the credentials (401, 403): these records go to
+*Error* right away.
+
+A synchronization is *Pending*, *Running*, then *Done* or *Error* (or *Cancelled*); one that queued
+others is *Waiting* until they are finished, then *Done* (all succeeded), *Error* (all failed) or
+*Partially Done*. Each one keeps its log and, when *Store Exchanged Data* says so, the exchanged data.
+They are removed after the number of days set on the integration (tab *Processing*): *Keep Successful
+Synchronizations* (done ones, 7 days by default) and *Keep Failed Synchronizations* (60 days). The module
+``edi_archiving`` stores them in the Documents app first.
+
+Format
+======
+
+JSON (tab *Format*); CSV and XML with the modules ``edi_format_csv`` and ``edi_format_xml``. The
+**items path** says where the records are (``data.customers``), the **external ID path** where the
+external ID is in a record (``id``, ``Header.OrderNo``, required to receive records).
+
+Mapper
+======
+
+-   **Custom**: the conversion is written in Python in a client module (see the developer guide).
+-   **No Mapping**: incoming, the records received are only handed to the next integration.
+-   **Server Action**: with the module ``edi_mapper_server_action``.
 
 -------
 Example

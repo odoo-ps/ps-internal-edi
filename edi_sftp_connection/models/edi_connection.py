@@ -170,16 +170,16 @@ class EdiConnection(models.Model):
     def _file_read(self, session, path):
         if self.transport != "sftp":
             return super()._file_read(session, path)
-        content = io.BytesIO()
+        raw = io.BytesIO()
         with _convert_sftp_errors():
-            session.sftp.getfo(path, content)
-        return content.getvalue()
+            session.sftp.getfo(path, raw)
+        return raw.getvalue()
 
-    def _file_write(self, session, path, content):
+    def _file_write(self, session, path, raw):
         if self.transport != "sftp":
-            return super()._file_write(session, path, content)
+            return super()._file_write(session, path, raw)
         with _convert_sftp_errors():
-            session.sftp.putfo(io.BytesIO(content), path)
+            session.sftp.putfo(io.BytesIO(raw), path)
 
     def _file_rename(self, session, path, new_path):
         if self.transport != "sftp":

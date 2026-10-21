@@ -101,7 +101,7 @@ class TestEdiConnection(BaseCommon):
             sessions[0], "get", "https://api.example.com/v1/orders", timeout=30, params={"since": "2026-01-01"}
         )
         self.assertEqual(len(messages), 1)
-        self.assertEqual(messages[0].content, b'{"orders": []}')
+        self.assertEqual(messages[0].raw, b'{"orders": []}')
         self.assertEqual(messages[0].name, "orders")
         self.assertNotIn("Authorization", sessions[0].headers)
 
@@ -122,7 +122,7 @@ class TestEdiConnection(BaseCommon):
             headers={"Content-Type": "application/xml"},
         )
         self.assertEqual(sessions[0].auth, ("odoo", "secret"))
-        self.assertEqual(answer.content, b"created")
+        self.assertEqual(answer.raw, b"created")
         self.assertEqual(answer.meta["status"], 201)
 
     def test_api_key_header_and_query(self):
@@ -143,7 +143,7 @@ class TestEdiConnection(BaseCommon):
         mock, _sessions = self._patch_request(_response(status=422, content=b'{"error": "invalid sku"}'))
         with mock, self.connection._edi_connect() as session, self.assertRaises(EdiTransportError) as error:
             self.connection._edi_send(session, "orders", b"{}")
-        self.assertEqual(error.exception.content, b'{"error": "invalid sku"}')
+        self.assertEqual(error.exception.raw, b'{"error": "invalid sku"}')
 
     def test_network_error(self):
         with (
@@ -215,7 +215,7 @@ class TestEdiConnection(BaseCommon):
         mock, sessions = self._patch_request(_response(status=401), _response(content=b"ok"))
         with self._patch_token({"access_token": "FRESH"}), mock, self.connection._edi_connect() as session:
             messages = self.connection._edi_receive(session, "orders")
-        self.assertEqual(messages[0].content, b"ok")
+        self.assertEqual(messages[0].raw, b"ok")
         self.assertEqual(len(sessions), 2)
         self.assertEqual(sessions[1].headers["Authorization"], "Bearer FRESH")
 

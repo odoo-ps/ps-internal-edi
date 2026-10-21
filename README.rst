@@ -8,7 +8,8 @@ This is the almost-perfect ecosystem to handle API/FTP/SFTP integrations.
 Documentation
 =============
 
-Developer documentation (nomenclature, developer guide, hooks): `doc <doc/index.rst>`_.
+Developer documentation (components, nomenclature, developer guide, hooks): `doc <doc/index.rst>`_.
+Start with the `components <doc/components.rst>`_: what each part is and what it provides.
 
 This repository is organized into several modules:
 
@@ -22,6 +23,21 @@ Additional connectors
 
 - `edi_ftp_connection <edi_ftp_connection/README.rst>`_
 - `edi_sftp_connection <edi_sftp_connection/README.rst>`_
+
+Formats
+-------
+
+JSON is in ``edi_base``.
+
+- `edi_format_csv <edi_format_csv/README.rst>`_
+- `edi_format_xml <edi_format_xml/README.rst>`_
+
+Mappers
+-------
+
+Custom (Python) and No Mapping are in ``edi_base``.
+
+- `edi_mapper_server_action <edi_mapper_server_action/README.rst>`_
 
 Additional features
 -------------------

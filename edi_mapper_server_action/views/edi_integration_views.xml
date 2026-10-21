@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="integration_form_view" model="ir.ui.view">
+        <field name="name">edi.integration.form.server_action</field>
+        <field name="model">edi.integration</field>
+        <field name="inherit_id" ref="edi_base.integration_form_view"/>
+        <field name="arch" type="xml">
+            <field name="mapper" position="after">
+                <field
+                    name="server_action_id"
+                    invisible="mapper != 'server_action'"
+                    required="mapper == 'server_action'"
+                    context="{'default_model_id': model_id, 'default_state': 'code'}"
+                />
+            </field>
+        </field>
+    </record>
+</odoo>

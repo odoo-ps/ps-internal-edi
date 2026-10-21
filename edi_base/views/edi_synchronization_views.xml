@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="synchronization_list_view" model="ir.ui.view">
+        <field name="model">edi.synchronization</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0">
+                <header>
+                    <button name="action_retry" type="object" string="Retry"/>
+                    <button name="action_cancel" type="object" string="Cancel"/>
+                </header>
+                <field name="id" optional="hide"/>
+                <field name="create_date" string="Queued On"/>
+                <field name="integration_id"/>
+                <field name="step"/>
+                <field name="mode" optional="hide"/>
+                <field name="trigger" optional="hide"/>
+                <field name="priority" optional="hide"/>
+                <field name="record_count" optional="show"/>
+                <field name="item_count" optional="hide"/>
+                <field name="done_count" optional="show"/>
+                <field name="failed_count" optional="show"/>
+                <field name="attempts" optional="show"/>
+                <field name="next_attempt" optional="show"/>
+                <field name="error" optional="show"/>
+                <field name="end_date" optional="hide"/>
+                <field
+                    name="state"
+                    widget="badge"
+                    decoration-info="state in ('pending', 'running', 'waiting')"
+                    decoration-success="state == 'done'"
+                    decoration-warning="state == 'partial'"
+                    decoration-danger="state == 'error'"
+                />
+                <field name="company_id" groups="base.group_multi_company" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="synchronization_form_view" model="ir.ui.view">
+        <field name="model">edi.synchronization</field>
+        <field name="arch" type="xml">
+            <form create="0" edit="0">
+                <header>
+                    <button name="action_retry" type="object" string="Retry" invisible="state != 'error'"/>
+                    <button
+                        name="action_cancel"
+                        type="object"
+                        string="Cancel"
+                        invisible="state not in ('pending', 'error')"
+                    />
+                    <field name="state" widget="statusbar" statusbar_visible="pending,running,done"/>
+                </header>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button
+                            name="action_open_children"
+                            type="object"
+                            class="oe_stat_button"
+                            icon="fa-sitemap"
+                            invisible="not child_ids"
+                        >
+                            <div class="o_stat_info">
+                                <span class="o_stat_text">Children</span>
+                            </div>
+                        </button>
+                        <button
+                            name="action_open_related"
+                            type="object"
+                            class="oe_stat_button"
+                            icon="fa-link"
+                            invisible="related_count &lt; 2"
+                        >
+                            <field name="related_count" widget="statinfo" string="Related"/>
+                        </button>
+                        <button
+                            name="action_open_records"
+                            type="object"
+                            class="oe_stat_button"
+                            icon="fa-bars"
+                            invisible="direction != 'out' or not res_ids"
+                        >
+                            <field name="record_count" widget="statinfo" string="Records"/>
+                        </button>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="integration_id"/>
+                            <field name="step"/>
+                            <field name="mode"/>
+                            <field name="trigger"/>
+                            <field name="priority"/>
+                            <field name="parent_id" invisible="not parent_id"/>
+                            <field name="original_sync_id" invisible="original_sync_id == id"/>
+                            <field name="message_name" invisible="not message_name"/>
+                            <field name="direction" invisible="1"/>
+                            <field name="res_model" invisible="1"/>
+                            <field name="res_ids" invisible="1"/>
+                            <field name="child_ids" invisible="1"/>
+                        </group>
+                        <group>
+                            <field name="create_date" string="Queued On"/>
+                            <field name="start_date"/>
+                            <field name="end_date"/>
+                            <field name="attempts"/>
+                            <field name="next_attempt" invisible="not next_attempt"/>
+                            <field name="item_count" invisible="step != 'collect'"/>
+                            <field name="record_count" invisible="step != 'process'"/>
+                            <field name="done_count"/>
+                            <field name="failed_count"/>
+                        </group>
+                    </group>
+                    <field name="error" invisible="not error" class="text-danger"/>
+                    <notebook>
+                        <page name="logs" string="Logs">
+                            <field name="log_ids">
+                                <list>
+                                    <field
+                                        name="level"
+                                        widget="badge"
+                                        decoration-warning="level == 'warning'"
+                                        decoration-danger="level == 'error'"
+                                    />
+                                    <field name="message"/>
+                                </list>
+                                <form>
+                                    <group>
+                                        <field name="level"/>
+                                        <field name="message" class="font-monospace"/>
+                                        <field name="details" class="font-monospace" invisible="not details"/>
+                                    </group>
+                                </form>
+                            </field>
+                        </page>
+                        <page name="content" string="Content" invisible="not content_text">
+                            <field name="content_text" class="font-monospace"/>
+                        </page>
+                        <page name="todo" string="Todo" invisible="not todo_text">
+                            <field name="todo_text" class="font-monospace"/>
+                        </page>
+                        <page name="trigger_options" string="Trigger Options" invisible="not trigger_options">
+                            <field name="trigger_options" class="font-monospace"/>
+                        </page>
+                        <page name="data" string="Exchanged Data" invisible="not attachment_ids">
+                            <field name="attachment_ids" widget="many2many_binary"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="synchronization_search_view" model="ir.ui.view">
+        <field name="model">edi.synchronization</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="integration_id"/>
+                <field name="error"/>
+                <field name="message_name"/>
+                <filter name="queued" string="Queued" domain="[('state', 'in', ('pending', 'running', 'waiting'))]"/>
+                <filter name="done" string="Done" domain="[('state', '=', 'done')]"/>
+                <filter name="partial" string="Partially Done" domain="[('state', '=', 'partial')]"/>
+                <filter name="failed" string="Error" domain="[('state', '=', 'error')]"/>
+                <filter name="cancelled" string="Cancelled" domain="[('state', '=', 'cancelled')]"/>
+                <separator/>
+                <filter name="collect" string="Collect" domain="[('step', '=', 'collect')]"/>
+                <filter name="process" string="Process" domain="[('step', '=', 'process')]"/>
+                <separator/>
+                <filter name="retried" string="Retried" domain="[('attempts', '>', 0)]"/>
+                <group>
+                    <filter name="group_by_integration" string="Integration" context="{'group_by': 'integration_id'}"/>
+                    <filter name="group_by_state" string="Status" context="{'group_by': 'state'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="synchronizations_act_window" model="ir.actions.act_window">
+        <field name="name">Synchronizations</field>
+        <field name="res_model">edi.synchronization</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_empty_folder">No synchronization yet</p>
+            <p>
+                Each time an integration collects data, or processes a batch of records, a synchronization logs what
+                happened. They are kept for the number of days set on the integration.
+            </p>
+        </field>
+    </record>
+
+    <record id="queue_act_window" model="ir.actions.act_window">
+        <field name="name">Queue</field>
+        <field name="res_model">edi.synchronization</field>
+        <field name="view_mode">list,form</field>
+        <field name="domain">[('state', 'in', ('pending', 'running', 'waiting'))]</field>
+        <field name="context">{'search_default_group_by_integration': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_empty_folder">The queue is empty</p>
+            <p>The synchronizations waiting to be run by the queue manager, the highest priority first.</p>
+        </field>
+    </record>
+
+    <record id="failed_act_window" model="ir.actions.act_window">
+        <field name="name">Failed Records</field>
+        <field name="res_model">edi.synchronization</field>
+        <field name="view_mode">list,form</field>
+        <field name="domain">[('state', '=', 'error')]</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No failed records</p>
+            <p>
+                The synchronizations given up after the maximum number of attempts, with their errors, the content
+                received and the todo of the mapper. Retry them once the cause is fixed.
+            </p>
+        </field>
+    </record>
+</odoo>

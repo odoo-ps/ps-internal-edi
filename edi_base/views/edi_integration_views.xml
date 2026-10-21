@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="integration_form_view" model="ir.ui.view">
+        <field name="model">edi.integration</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_run" type="object" string="Run Now" class="btn-primary"/>
+                    <button name="action_resume" type="object" string="Resume" invisible="not paused_date"/>
+                </header>
+                <div class="alert alert-danger mb-0" role="alert" invisible="not paused_date" name="paused">
+                    <b>Paused</b> since <field name="paused_date" class="d-inline"/> after
+                    <field name="server_error_count" class="d-inline"/> server errors in a row
+                    (<field name="server_error" class="d-inline"/>). A synchronization is tried again at
+                    <field name="next_probe" class="d-inline"/>: if it reaches the server, the integration resumes.
+                    Click <b>Resume</b> once the server is back.
+                </div>
+                <div
+                    class="alert alert-warning mb-0"
+                    role="alert"
+                    invisible="operational or not active"
+                    name="not_operational"
+                >
+                    <span invisible="trigger_schedule">
+                        No trigger: this integration only runs when you click on <b>Run Now</b>. Check
+                        <b>Schedule</b> in the tab <i>Triggers</i> to run it automatically.
+                    </span>
+                    <span invisible="not trigger_schedule">
+                        <b>Schedule</b> is checked, but no scheduled action is active: this integration only runs when
+                        you click on <b>Run Now</b>. Add or activate one in the tab <i>Triggers</i>.
+                    </span>
+                </div>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_open_queue" type="object" class="oe_stat_button" icon="fa-list">
+                            <field name="queued_record_count" widget="statinfo" string="Queued"/>
+                        </button>
+                        <button
+                            name="action_open_failed"
+                            type="object"
+                            class="oe_stat_button text-danger"
+                            icon="fa-exclamation-triangle"
+                            invisible="not failed_record_count"
+                        >
+                            <field name="failed_record_count" widget="statinfo" string="Failed"/>
+                        </button>
+                        <button
+                            name="action_open_synchronizations"
+                            type="object"
+                            class="oe_stat_button"
+                            icon="fa-history"
+                        >
+                            <field name="synchronization_count" widget="statinfo" string="Synchronizations"/>
+                        </button>
+                    </div>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1><field name="name" placeholder="e.g. Import Customers"/></h1>
+                    </div>
+                    <group>
+                        <group name="integration" string="Integration">
+                            <field name="direction" widget="radio" options="{'horizontal': true}"/>
+                            <field name="connection_id"/>
+                            <field
+                                name="object_id"
+                                required="direction == 'in'"
+                                placeholder="Optional: the records sent are not linked"
+                            />
+                            <field
+                                name="model_id"
+                                required="direction == 'out'"
+                                options="{'no_create': True}"
+                                placeholder="Optional: each operation of the mapper names its model"
+                            />
+                            <field name="model" invisible="1"/>
+                            <field name="transport_file_based" invisible="1"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="active" invisible="1"/>
+                        </group>
+                        <group name="data" string="Data">
+                            <field name="format"/>
+                            <field name="mapper"/>
+                            <field name="next_integration_id" required="mapper == 'none'"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page name="triggers" string="Triggers">
+                            <group>
+                                <group name="collect">
+                                    <field name="collect_scope" widget="radio" readonly="direction == 'in'"/>
+                                    <field name="operational" invisible="1"/>
+                                </group>
+                                <group name="trigger_types">
+                                    <field name="trigger_schedule"/>
+                                </group>
+                            </group>
+                            <field
+                                name="cron_ids"
+                                invisible="not trigger_schedule"
+                                context="{'default_edi_integration_id': id, 'active_test': False}"
+                            >
+                                <list editable="bottom" decoration-muted="not active">
+                                    <field name="nextcall" string="Start"/>
+                                    <field name="interval_number" string="Every"/>
+                                    <field name="interval_type" string="Period"/>
+                                    <field name="trigger_options_text" placeholder='e.g. {"since_days": 1}'/>
+                                    <field name="lastcall" string="Last Run" optional="hide"/>
+                                    <field name="active" widget="boolean_toggle"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page name="path" string="Path">
+                            <group>
+                                <group name="path_main">
+                                    <field
+                                        name="path"
+                                        placeholder="e.g. customers"
+                                        invisible="transport_file_based"
+                                        string="Endpoint"
+                                    />
+                                    <field
+                                        name="path"
+                                        placeholder="e.g. in/orders"
+                                        invisible="not transport_file_based"
+                                        string="Folder"
+                                    />
+                                    <field name="http_method" invisible="transport_file_based"/>
+                                    <field
+                                        name="file_pattern"
+                                        placeholder="e.g. *.csv"
+                                        invisible="not transport_file_based or direction != 'in'"
+                                    />
+                                    <field
+                                        name="file_name"
+                                        invisible="not transport_file_based or direction != 'out'"
+                                        required="transport_file_based and direction == 'out'"
+                                    />
+                                    <field name="file_watermark" invisible="not file_watermark"/>
+                                </group>
+                                <group name="location_calls">
+                                    <field
+                                        name="integration_batch_size"
+                                        invisible="direction == 'in' and transport_file_based"
+                                    />
+                                </group>
+                            </group>
+                        </page>
+                        <page name="format" string="Format">
+                            <group>
+                                <group name="format_records">
+                                    <field name="items_path" placeholder="e.g. data.customers"/>
+                                    <field name="external_id_path" placeholder="e.g. id"/>
+                                    <field name="encoding"/>
+                                </group>
+                            </group>
+                        </page>
+                        <page name="records" string="Records" invisible="direction != 'out'">
+                            <field name="domain" widget="domain" options="{'model': 'model', 'in_dialog': true}"/>
+                        </page>
+                        <page name="processing" string="Processing">
+                            <group>
+                                <group name="processing_batches">
+                                    <field name="priority"/>
+                                    <field name="use_queue" invisible="direction != 'in'"/>
+                                    <field name="queue_batch_size" invisible="direction == 'in' and not use_queue"/>
+                                </group>
+                                <group name="processing_errors">
+                                    <field name="max_attempts"/>
+                                    <field name="retry_delay"/>
+                                    <field name="max_server_errors"/>
+                                    <field name="server_error_count" invisible="not server_error_count"/>
+                                </group>
+                                <group name="processing_history" string="History">
+                                    <field name="keep_done_days"/>
+                                    <field name="keep_failed_days"/>
+                                    <field name="store_content"/>
+                                </group>
+                            </group>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="integration_list_view" model="ir.ui.view">
+        <field name="model">edi.integration</field>
+        <field name="arch" type="xml">
+            <list decoration-muted="not operational" decoration-danger="paused_date">
+                <field name="paused_date" column_invisible="1"/>
+                <field name="sequence" widget="handle"/>
+                <field name="name"/>
+                <field name="direction"/>
+                <field name="connection_id"/>
+                <field name="object_id"/>
+                <field name="model_id" optional="show"/>
+                <field name="format"/>
+                <field name="queued_record_count"/>
+                <field name="failed_record_count" decoration-danger="failed_record_count"/>
+                <field name="operational" widget="boolean" optional="show"/>
+                <field name="company_id" groups="base.group_multi_company" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="integration_search_view" model="ir.ui.view">
+        <field name="model">edi.integration</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="object_id"/>
+                <field name="connection_id"/>
+                <filter name="incoming" string="Incoming" domain="[('direction', '=', 'in')]"/>
+                <filter name="outgoing" string="Outgoing" domain="[('direction', '=', 'out')]"/>
+                <separator/>
+                <filter name="paused" string="Paused" domain="[('paused_date', '!=', False)]"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+                <group>
+                    <filter name="group_by_connection" string="Connection" context="{'group_by': 'connection_id'}"/>
+                    <filter name="group_by_object" string="Remote Object" context="{'group_by': 'object_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="integrations_act_window" model="ir.actions.act_window">
+        <field name="name">Integrations</field>
+        <field name="res_model">edi.integration</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">Create an integration</p>
+            <p>An integration receives or sends the data of a remote object, through the queue.</p>
+        </field>
+    </record>
+</odoo>

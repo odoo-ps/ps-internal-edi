@@ -151,7 +151,7 @@ class TestEdiSftpConnection(BaseCommon):
     def test_ssh_key(self):
         self.connection.write({"auth_type": "ssh_key", "ssh_private_key": self.client_key_pem})
         with self.connection._edi_connect() as session:
-            self.assertEqual(self.connection._edi_receive(session, "in", pattern="a.*")[0].content, b"a;1\n")
+            self.assertEqual(self.connection._edi_receive(session, "in", pattern="a.*")[0].raw, b"a;1\n")
 
         # not the authorized key
         other_key = ed25519.Ed25519PrivateKey.generate().private_bytes(
@@ -196,7 +196,7 @@ class TestEdiSftpConnection(BaseCommon):
         with self.connection._edi_connect() as session:
             messages = self.connection._edi_receive(session, "in")
             self.assertEqual(
-                [(m.name, m.content) for m in messages],
+                [(m.name, m.raw) for m in messages],
                 [
                     ("a.csv", b"a;1\n"),
                     ("b.csv", b"b;2\n"),

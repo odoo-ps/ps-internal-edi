@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- woken up when something is queued, or a scheduled run or retry is due: the interval is a
+         safety net -->
+    <record id="ir_cron_edi_queue_manager" model="ir.cron">
+        <field name="name">EDI: Queue Manager</field>
+        <field name="model_id" ref="model_edi_integration"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_manage_queue()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+        <field name="user_id" ref="base.user_root"/>
+    </record>
+</odoo>

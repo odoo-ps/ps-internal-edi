@@ -7,6 +7,22 @@
         groups="base.group_system"
         web_icon="edi_base,static/description/icon.png"
     />
+    <menuitem
+        id="integrations_menu"
+        name="Integrations"
+        parent="root_menu"
+        sequence="10"
+        action="integrations_act_window"
+    />
+    <menuitem id="queue_menu" name="Queue" parent="root_menu" sequence="20" action="queue_act_window"/>
+    <menuitem id="failed_menu" name="Failed Records" parent="root_menu" sequence="25" action="failed_act_window"/>
+    <menuitem
+        id="synchronizations_menu"
+        name="Synchronizations"
+        parent="root_menu"
+        sequence="30"
+        action="synchronizations_act_window"
+    />
     <menuitem id="configuration_menu" name="Configuration" parent="root_menu" sequence="100"/>
     <menuitem
         id="connections_menu"
@@ -15,4 +31,12 @@
         sequence="10"
         action="connections_act_window"
     />
+    <menuitem
+        id="objects_menu"
+        name="Remote Objects"
+        parent="configuration_menu"
+        sequence="20"
+        action="objects_act_window"
+    />
+    <menuitem id="links_menu" name="Links" parent="configuration_menu" sequence="30" action="links_act_window"/>
 </odoo>

@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="object_form_view" model="ir.ui.view">
+        <field name="model">edi.object</field>
+        <field name="arch" type="xml">
+            <form>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_open_integrations" type="object" class="oe_stat_button" icon="fa-exchange">
+                            <field name="integration_count" widget="statinfo" string="Integrations"/>
+                        </button>
+                        <button name="action_open_links" type="object" class="oe_stat_button" icon="fa-link">
+                            <field name="link_count" widget="statinfo" string="Links"/>
+                        </button>
+                    </div>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1><field name="name" placeholder="e.g. Customer" readonly="id"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="connection_id"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="active" invisible="1"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="object_list_view" model="ir.ui.view">
+        <field name="model">edi.object</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="connection_id"/>
+                <field name="company_id" groups="base.group_multi_company" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="object_search_view" model="ir.ui.view">
+        <field name="model">edi.object</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="connection_id"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+                <group>
+                    <filter name="group_by_connection" string="Connection" context="{'group_by': 'connection_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="objects_act_window" model="ir.actions.act_window">
+        <field name="name">Remote Objects</field>
+        <field name="res_model">edi.object</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">Create a remote object</p>
+            <p>
+                A type of data of a remote system (customer, invoice, case, ...). It holds the external IDs of the
+                records, shared by its integrations, whatever their Odoo model.
+            </p>
+        </field>
+    </record>
+
+    <record id="link_list_view" model="ir.ui.view">
+        <field name="model">edi.link</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0">
+                <field name="object_id"/>
+                <field name="external_id"/>
+                <field name="model" optional="show"/>
+                <field name="res_id" optional="hide"/>
+                <field name="res_name"/>
+                <field name="last_sync_date"/>
+                <button name="action_open_record" type="object" string="Open" icon="fa-external-link"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="link_form_view" model="ir.ui.view">
+        <field name="model">edi.link</field>
+        <field name="arch" type="xml">
+            <form create="0" edit="0">
+                <header>
+                    <button name="action_open_record" type="object" string="Open Record"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="object_id"/>
+                        <field name="external_id"/>
+                        <field name="model"/>
+                        <field name="res_name"/>
+                        <field name="last_sync_date"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="link_search_view" model="ir.ui.view">
+        <field name="model">edi.link</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="external_id"/>
+                <field name="object_id"/>
+                <field name="model"/>
+                <field name="res_id"/>
+                <group>
+                    <filter name="group_by_object" string="Remote Object" context="{'group_by': 'object_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="links_act_window" model="ir.actions.act_window">
+        <field name="name">Links</field>
+        <field name="res_model">edi.link</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_empty_folder">No link yet</p>
+            <p>
+                The integrations link the Odoo records to their external ID when they receive or send them, to update the
+                same record next time.
+            </p>
+        </field>
+    </record>
+</odoo>

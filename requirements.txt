@@ -1,2 +1,3 @@
 paramiko==5.0.0
+xmltodict==0.14.2
 odoo_upgrade @ git+https://github.com/odoo/upgrade-util@master

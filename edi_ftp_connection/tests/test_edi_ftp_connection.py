@@ -194,7 +194,7 @@ class TestEdiFtpConnection(BaseCommon):
         with self.connection._edi_connect() as session:
             messages = self.connection._edi_receive(session, "in")
             self.assertEqual([m.name for m in messages], ["a_order.csv", "b_order.csv", "c_order.xml"])
-            self.assertEqual(messages[0].content, b"a")
+            self.assertEqual(messages[0].raw, b"a")
             self.assertEqual(messages[0].ref, "/acme/in/a_order.csv")
             self.assertEqual(messages[0].meta["size"], 1)
 
@@ -331,9 +331,9 @@ class TestEdiFtpConnection(BaseCommon):
 
     def test_paths_outside_root(self):
         with self.connection._edi_connect() as session:
-            for location in ("..", "in/../../etc", "/../etc"):
-                with self.subTest(location=location), self.assertRaisesRegex(EdiTransportError, "outside"):
-                    self.connection._edi_receive(session, location)
+            for path in ("..", "in/../../etc", "/../etc"):
+                with self.subTest(path=path), self.assertRaisesRegex(EdiTransportError, "outside"):
+                    self.connection._edi_receive(session, path)
             for name in ("..", "../order.csv", "sub/order.csv", ""):
                 with self.subTest(name=name), self.assertRaises(EdiTransportError):
                     self.connection._edi_send(session, "out", b"x", name=name)

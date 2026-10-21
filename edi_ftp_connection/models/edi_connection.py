@@ -127,16 +127,16 @@ class EdiConnection(models.Model):
     def _file_read(self, session, path):
         if self.transport != "ftp":
             return super()._file_read(session, path)
-        content = io.BytesIO()
+        raw = io.BytesIO()
         with _convert_ftp_errors():
-            session.retrbinary(f"RETR {path}", content.write)
-        return content.getvalue()
+            session.retrbinary(f"RETR {path}", raw.write)
+        return raw.getvalue()
 
-    def _file_write(self, session, path, content):
+    def _file_write(self, session, path, raw):
         if self.transport != "ftp":
-            return super()._file_write(session, path, content)
+            return super()._file_write(session, path, raw)
         with _convert_ftp_errors():
-            session.storbinary(f"STOR {path}", io.BytesIO(content))
+            session.storbinary(f"STOR {path}", io.BytesIO(raw))
 
     def _file_rename(self, session, path, new_path):
         if self.transport != "ftp":

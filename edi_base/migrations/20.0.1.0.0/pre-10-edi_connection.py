@@ -14,7 +14,7 @@ def migrate(cr, version):
     (``auth_method`` + ``credential_type``) or a free JSON ``configuration`` for ftp/sftp.
 
     ``configuration`` and the ftp-specific fields are kept until ``end-`` so that the
-    transport modules and the flow migration can still read the folders, limits, keys, ...
+    transport modules and the integration migration can still read the folders, limits, keys, ...
     """
     # --- transport ---
     util.rename_field(cr, "edi.connection", "type", "transport")
@@ -96,7 +96,7 @@ def migrate(cr, version):
             if (value := config.get(key)) and value.strip() and "<" not in value  # "<PATH HERE>" template
         }
         # 19.0 folders not starting with / were relative to the login directory: so is a URL without
-        # path. The folders of the flows and the success/failed folders are then relative to the URL.
+        # path. The folders of the integrations and the success/failed folders are then relative to the URL.
         relative = any(not folder.startswith("/") for folder in folders.values())
         if relative and any(folder.startswith("/") for folder in folders.values()):
             _logger.warning(

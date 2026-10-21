@@ -3,12 +3,12 @@ Developer guide
 ===============
 
 How the EDI framework is built and how to extend it.
-The terms used here are defined in the `nomenclature <nomenclature.rst>`_.
+What each part is and provides: `components <components.rst>`_; the terms: `nomenclature <nomenclature.rst>`_.
 
 Principles
 ==========
 
--   **Configuration first.** An integration is data (connection, flow, mapping), editable in the
+-   **Configuration first.** An integration is data (connection, integration, mapping), editable in the
     UI. Code is the exception, for what configuration cannot express.
 -   **Few hooks, explicitly tagged.** Only methods tagged as hooks are meant to be overridden;
     everything else is internal and may change without notice.
@@ -71,7 +71,7 @@ transport API whatever the transport, inspired by ``ir.mail_server.connect`` / `
         for message in connection._edi_receive(session, "/in"):
             ...
             connection._edi_acknowledge(session, message, success=True)
-        connection._edi_send(session, "/out", content, name="orders.csv")
+        connection._edi_send(session, "/out", raw, name="orders.csv")
 
 .. list-table::
    :widths: 30 70
@@ -83,9 +83,9 @@ transport API whatever the transport, inspired by ``ir.mail_server.connect`` / `
      - Declare each transport: accepted URL ``schemes`` and ``auth_types``
    * - ``_edi_connect()``
      - Open a session (usable as a context manager), authenticated with ``auth_type``
-   * - ``_edi_receive(session, location, ...)``
+   * - ``_edi_receive(session, path, ...)``
      - Return the available data as a list of ``EdiMessage``
-   * - ``_edi_send(session, location, content, ...)``
+   * - ``_edi_send(session, path, raw, ...)``
      - Send bytes, return the answer as an ``EdiMessage`` (or ``None``)
    * - ``_edi_acknowledge(session, message, success, ...)``
      - Mark a received message as handled (move or delete the file). Default: nothing
@@ -95,11 +95,11 @@ transport API whatever the transport, inspired by ``ir.mail_server.connect`` / `
 Rules for every transport:
 
 -   Work with **bytes** only: decoding and parsing belong to the format layer.
--   Raise ``EdiTransportError`` (with the remote answer in ``content`` when there is one) for any
+-   Raise ``EdiTransportError`` (with the remote answer in ``raw`` when there is one) for any
     network, authentication or protocol error, so that callers handle one exception type.
--   Read credentials with ``sudo()``: they are restricted to administrators, while flows may run
+-   Read credentials with ``sudo()``: they are restricted to administrators, while integrations may run
     as another user.
--   Never keep a session on a record or on the cursor: it only lives in the ``with`` block. What
+-   Never keep a session on a record or on the cursor: it only lives as long as its context manager. What
     must survive a run (e.g. an OAuth2 token) is stored in fields of ``edi.connection``.
 
 Authentications
@@ -207,7 +207,7 @@ FTP and SFTP share the same logic, implemented once in ``edi_base`` for every tr
 -   ``_edi_receive(session, folder, pattern="*.csv", limit=100, modified_after=None)`` lists the
     files of the folder (not the sub-folders), filters them, sorts them, keeps the first ``limit``
     ones and downloads them
--   ``_edi_send(session, folder, content, name="orders.csv")`` uploads under a temporary
+-   ``_edi_send(session, folder, raw, name="orders.csv")`` uploads under a temporary
     ``<name>.<random>.filepart`` name then renames it, so that the remote system never picks up a
     partial file; the temporary file is deleted (best effort) if the upload fails
 -   ``_edi_acknowledge(session, message, success)`` handles the received file according to the
@@ -253,7 +253,7 @@ raising ``EdiTransportError`` on any error:
      - Whether a file exists. Default: based on ``_file_list``, override when cheaper
    * - ``_file_read(session, path)``
      - Content of a file, as bytes
-   * - ``_file_write(session, path, content)``
+   * - ``_file_write(session, path, raw)``
      - Write a file, replacing it if it exists
    * - ``_file_rename(session, path, new_path)``
      - Rename or move a file (the target does not exist)
@@ -281,6 +281,390 @@ A framework module (e.g. ``edi_ftp_connection``):
 #.  tests the transport by mocking the underlying library (``ftplib``, ...), e.g. with an
     in-memory fake server as in ``edi_ftp_connection``.
 
+Integrations and the queue
+==========================
+
+An integration (``edi.integration``) exchanges data with a remote system, through a connection, in
+one direction:
+
+-   incoming: the records of a remote object (``object_id``, required), written in Odoo models, the
+    ``model_id`` of the integration by default (optional: an operation of the todo can name its
+    model);
+-   outgoing: the records of an Odoo model (``model_id``, required), linked in a remote object, the
+    ``object_id`` of the integration by default (optional: the mapper can choose another one per
+    record; without any, the records are sent without being linked).
+
+The links (``edi.link``, the ``ir.model.data`` of a remote system: ``(object, external_id)`` →
+``(model, res_id)``) belong to the object, whatever the model of their record:
+``edi.object._get_records(external_ids, model=None)``, ``_get_external_ids(records)`` and
+``_link(pairs)`` read and write them.
+
+It never exchanges data in the transaction of what triggers it::
+
+    trigger -> synchronization (queued) -> queue manager
+
+-   **Trigger**: Run Now (priority 0, the highest), a scheduled action of the integration
+    (``cron_ids``: ``ir.cron`` with ``edi_integration_id``, created from the integration form, whose code
+    calls ``_edi_cron_trigger``), or code calling ``integration._edi_enqueue(records)`` (outgoing). It only
+    queues a synchronization (``_edi_request_collect``: one collect waiting at a time per integration), with
+    the ``trigger_options`` of the scheduled action, and wakes the queue manager up (``ir.cron._trigger``).
+    ``operational`` tells whether a trigger runs the integration (a warning is shown otherwise).
+-   **Queue manager**: the cron ``edi_base.ir_cron_edi_queue_manager``
+    (``edi.integration._cron_manage_queue``). It takes the due pending synchronizations one by one
+    (``_edi_take_next``: ``priority``, ``attempts``, ``id``; locked and committed as ``running``, so that
+    several workers can run side by side), runs them, and stays alive with the cron progress API
+    (``_commit_progress``) until the queue is empty. Synchronizations left ``running`` by a worker that
+    died go back to ``pending``.
+
+Synchronizations
+----------------
+
+``edi.synchronization`` is both the queue and the history: one record per unit of work, kept after it
+ran, then removed by an autovacuum after ``keep_done_days`` (``done``) or ``keep_failed_days``
+(``error``, ``partial``, ``cancelled``) of its integration. Before removal, ``_edi_archive``
+(``:edi-hook: framework``, implemented by ``edi_archiving`` in the Documents app) archives them.
+
+**Step** (``step``): ``collect`` (get the records: receive them, or select the ones to send) or
+``process`` (handle a batch: apply it to Odoo, or send it). See Incoming and Outgoing for what each
+one does.
+
+**Mode** (``mode``): how a collect hands over its data. It is set at creation from ``use_queue``, so a
+change of the integration never affects what is already queued.
+
+.. list-table::
+   :widths: 15 85
+   :header-rows: 1
+
+   * - Mode
+     - Behaviour
+   * - ``one_step``
+     - The collect applies what it receives itself (incoming without ``use_queue``). Only the records that
+       fail are queued, in process children.
+   * - ``two_steps``
+     - The collect queues process children of ``queue_batch_size`` records, run later by the queue
+       manager. Always the case for outgoing integrations.
+
+**State** (``state``):
+
+.. list-table::
+   :widths: 15 85
+   :header-rows: 1
+
+   * - State
+     - Meaning
+   * - ``pending``
+     - Queued: run by the queue manager when due (``next_attempt``)
+   * - ``running``
+     - Taken by a worker (``_edi_take_next``); back to ``pending`` if the worker dies
+       (``_edi_recover_running``)
+   * - ``waiting``
+     - Ran, but some of its children are not finished yet
+   * - ``done``
+     - Everything succeeded, children included
+   * - ``partial``
+     - Some records succeeded, others failed (itself or in its children)
+   * - ``error``
+     - Nothing succeeded: failed until ``max_attempts``, or all its children failed or were cancelled
+   * - ``cancelled``
+     - Cancelled by a user (*Cancel*)
+
+Transitions::
+
+    pending --> running --> done | error         (no children)
+                        --> pending               (retried: transient error, or failed before max_attempts)
+                        --> waiting --> done | partial | error   (children, once they are all finished)
+    pending | error --> cancelled
+
+At the end of a run, ``_edi_finish`` sets the state of the synchronization from the one of its children,
+and ``_edi_update_state`` propagates it up to its parents.
+
+**Chain**: a process synchronization created by another one (a collect, or a retry of failed records) is
+its child.
+
+-   ``parent_id``: the synchronization it comes from; ``original_sync_id``: the first one of the chain;
+-   ``priority``, ``trigger``, ``trigger_options``, ``mode``: copied from the parent;
+-   synchronizations queued by code or by another integration (``_edi_queue``) have no parent, with
+    ``trigger`` ``code``.
+
+Incoming
+--------
+
+**Data**: what the steps exchange.
+
+.. list-table::
+   :widths: 15 85
+   :header-rows: 1
+
+   * - Data
+     - Shape
+   * - raw
+     - The data received, ``EdiMessage.raw`` (bytes)
+   * - content (``EdiContent``)
+     - ``{external_id: {"operation": "write" | "unlink" | "command", "values": {...}}}``: ``write``
+       creates or updates (the mapper decides which, with the links); ``command`` carries the method name
+       in ``"command"``. Stored in ``content`` of a process synchronization.
+   * - todo (``EdiTodo``)
+     - ``{external_id: operation}`` (or a list of operations), see the mapper below. Stored in ``todo``
+       of a synchronization in error.
+
+**Process**::
+
+    collect:  receive -> parse -> raw becomes content -> apply now (one_step) or re-queue (two_steps)
+    process:  [fetch] -> map: content becomes todo -> execute -> link -> hand over -> settle
+
+.. list-table::
+   :widths: 5 20 40 35
+   :header-rows: 1
+
+   * - #
+     - Stage
+     - What it does
+     - Method
+   * - 1
+     - Receive
+     - Reads ``path`` (``collect_scope`` ``fetch``). Each message is handled and committed on its own:
+       a message that cannot be read is refused (acknowledged with ``success=False``), the others go on.
+       With ``collect_scope`` ``linked`` (endpoint of a record), nothing is received: the content is
+       every linked record, to fetch again.
+     - ``_edi_collect``, then the transport's ``_edi_receive`` and ``_edi_acknowledge``
+   * - 2
+     - Parse
+     - Raw to content, with the parser of the format. The parsers of the framework (JSON, CSV, XML) read the
+       records at ``items_path`` and key them by ``external_id_path`` (required), as ``write``
+       operations; a record received twice is kept once, with its last values.
+     - ``_edi_parse(raw)`` → ``_parse_<format>(raw)`` (``:edi-hook: framework``, ``@api.model``)
+   * - 3
+     - Apply or queue
+     - ``one_step``: goes on with stage 4 in the collect itself. ``two_steps``: queues process children of
+       ``queue_batch_size`` records.
+     - ``_edi_receive_content``
+   * - 4
+     - Fetch (optional)
+     - Only if ``path`` holds ``{external_id}`` (``integration_batch_size`` 1) or ``{external_ids}``:
+       fetches the data of the records first, ``integration_batch_size`` per call (0: no limit).
+     - ``_edi_fetch``
+   * - 5
+     - Map
+     - Content to todo, for the whole batch. The trigger options are in the context,
+       ``edi_trigger_options``.
+     - ``edi.object._edi_mapper(integration, content)`` (``:edi-hook: client``)
+   * - 6
+     - Execute
+     - Runs the todo: the creations together (one by one if that fails), every other record in a
+       savepoint, so a failing record does not fail the others.
+     - ``_edi_execute``
+   * - 7
+     - Link
+     - Links the records created or updated to their external ID.
+     - ``edi.object._link``
+   * - 8
+     - Hand over
+     - Queues the records done for ``next_integration_id``, if any.
+     - ``_edi_hand_over``
+   * - 9
+     - Settle
+     - Counts what is done and failed, queues the failures again (see Errors).
+     - ``_edi_settle``
+
+Stages 4 to 9 are ``_edi_apply``: the process step, or the end of a collect in one step.
+
+**Mapper** (stage 5): returns the todo of a batch, one operation (or a list of them) per external ID::
+
+    (Command.CREATE, {values})
+    (Command.UPDATE, ids, {values})
+    (Command.UNLINK, ids)
+    ("method_name", ids, {keyword arguments})   # a public method of the model
+    ("crm.lead", Command.CREATE, {values})      # any of them on another model than the default one
+
+``EdiTodo`` builds it: ``todo.create(external_id, values, model=None)``, ``update(external_id, ids,
+values, model=None)``, ``unlink(external_id, ids, model=None)``, ``call(external_id, method, ids,
+kwargs=None, model=None)``; each one adds an operation to the record. A plain dict of the same shape is
+accepted too.
+
+By default, the mapper of the integration (``mapper``): ``custom`` (the client module implements
+``_edi_mapper``), ``none`` (nothing to do, e.g. a list of IDs handed to a next integration that fetches
+the records), or one added by a module (``server_action``). A record of the content left
+out of the todo has nothing to do.
+
+**Endpoint of a record**: an integration whose path fetches records (stage 4), run alone, collects
+every linked record: the update integration, next to the one that lists the records.
+
+Outgoing
+--------
+
+Outgoing integrations are always in two steps.
+
+.. list-table::
+   :widths: 5 20 40 35
+   :header-rows: 1
+
+   * - #
+     - Stage
+     - What it does
+     - Method
+   * - 1
+     - Select (collect)
+     - Queues the records of ``domain`` (``collect_scope`` ``domain``: all of them; ``new``: the ones
+       never sent), except the ones already waiting, in process children of ``queue_batch_size``
+       record IDs. Records queued by code a few at a time fill the last synchronization waiting.
+     - ``_edi_collect_records``; from code, ``_edi_enqueue(records)``
+   * - 2
+     - Map
+     - Records to data, record by record if the batch fails, to isolate the failing ones. The mapper may
+       return ``(data, remote object)`` per record, to link it in another object than the integration's.
+     - ``_edi_map_out_records`` → ``_edi_map_out`` (``:edi-hook: client``)
+   * - 3
+     - Serialize
+     - Data to raw, with the serializer of the format.
+     - ``_edi_serialize`` → ``_serialize_<format>`` (``:edi-hook: framework``)
+   * - 4
+     - Send
+     - ``integration_batch_size`` records per call (or file).
+     - ``_edi_send``, then the transport's ``_edi_send``
+   * - 5
+     - Link
+     - Links the records to the external IDs found in the sent data.
+     - ``_edi_sent``
+   * - 6
+     - Hand over
+     - Queues the records sent for ``next_integration_id``, if any.
+     - ``_edi_hand_over``
+   * - 7
+     - Settle
+     - Counts what is done and failed, queues the failures again (see Errors).
+     - ``_edi_settle``
+
+Stages 2 to 7 are ``_edi_send_records``: the process step.
+
+Errors
+------
+
+What fails is queued again (``_edi_settle``), with a delay (``retry_delay``, doubled at each attempt),
+until ``max_attempts``, then left in error with its content (or record IDs), its todo and its errors,
+listed in **Failed Records**, where it can be retried or cancelled:
+
+-   a process synchronization of which nothing succeeded is queued again itself;
+-   otherwise the failed records go to a child; a collect in one step that received its data but failed
+    to apply it is retried as a process synchronization holding the content: the data is never received
+    again;
+-   a collect that cannot receive is queued again itself.
+
+Critical errors are in error right away, without retry: retrying cannot help until someone fixes the
+setup. They are the errors whose ``critical`` attribute is true (``_is_critical``):
+
+-   ``EdiConfigurationError`` (a ``UserError``), raised by the framework when the integration is not
+    configured correctly: a mapper returning an invalid todo, an operation without model, a mapper not
+    implemented;
+-   ``EdiTransportError`` with the status 401 or 403: the remote system refuses the credentials or the
+    access.
+
+In a batch, the records failing with a critical error are given up (a child in error), the others are
+retried as usual.
+
+A call refused as a whole (not a transient error) is made again by halves, down to single records
+(``_edi_call_by_halves``). A transient transport error (``EdiTransportError.transient``: no answer or
+timeout, 408, 429, 502, 503, 504: the server is unavailable) queues again without counting an attempt,
+after the retry delay doubled at each server error in a row (an hour at most, ``_edi_server_delay``). A
+500 counts an attempt: the request itself may be what makes the server fail, and the batch is split by
+halves to find it.
+
+**Circuit breaker**: the integration counts the server errors in a row (``server_error_count``,
+``_edi_server_failed``); any answer of the server resets it (``_edi_server_ok``). After
+``max_server_errors`` (5 by default, 0: never), the integration is **paused** (``paused_date``) and the
+administrators are notified in its chatter: the queue manager skips its synchronizations, except one try
+an hour (``next_probe``); the first try that reaches the server resumes it, and so does the button
+*Resume* (``action_resume``). The records keep their attempts: nothing fails while the server is down.
+
+Each synchronization has its log (one line per
+batch of failed records, with the answers of the remote system) and, according to ``store_content``,
+the exchanged data.
+
+Why synchronizations of batches and not one queue row per record: thousands of records synced at each
+run would make millions of rows (and exhaust the IDs of the table). A synchronization holds up to
+``queue_batch_size`` records, and the state stays per record where it matters: only the failed records
+are queued again.
+
+Mappers
+-------
+
+Each mapper but the custom one is a module, so that the form of an integration only shows what it
+uses.
+
+``custom`` (``edi_base``)
+    Python in a client module, see *Custom mapper* below. Nothing to configure.
+
+``none`` (``edi_base``)
+    Incoming only: nothing to do, the records are handed to the next integration.
+
+``server_action`` (``edi_mapper_server_action``)
+    An ``ir.actions.server`` of type code, on the model of the integration. Incoming: run once per batch,
+    with ``env.context["edi_content"]`` and ``env.context["edi_linked"]`` (``{external_id: record
+    ID}``); set ``action`` to the todo::
+
+        todo = {}
+        linked = env.context["edi_linked"]
+        for external_id, entry in env.context["edi_content"].items():
+            vals = {"name": entry["values"]["name"]}
+            if external_id in linked:
+                todo[external_id] = (1, [linked[external_id]], vals)  # Command.UPDATE
+            else:
+                todo[external_id] = (0, vals)  # Command.CREATE
+        action = todo
+
+    Outgoing: run on the records of a synchronization; set ``action`` to a list of dicts, one per record, in
+    the same order::
+
+        action = [{"id": record.ref, "name": record.name} for record in records]
+
+Custom mapper
+    A client module implements ``_edi_mapper`` of ``edi.object`` (``:edi-hook: client``) for its
+    remote object, bound to its name (which cannot be changed once created), calling ``super()``
+    for the others:
+
+    .. code-block:: python
+
+        from odoo.addons.edi_base.tools import EdiTodo
+
+
+        class EdiObject(models.Model):
+            _inherit = "edi.object"
+
+            def _edi_mapper(self, integration, content):
+                if self.name != "ACME Order":
+                    return super()._edi_mapper(integration, content)
+                linked = self._get_records(list(content))
+                todo = EdiTodo()
+                for external_id, entry in content.items():
+                    vals = {"client_order_ref": entry["values"]["ref"]}
+                    if order := linked.get(external_id):
+                        todo.update(external_id, order.ids, vals)
+                    else:
+                        todo.create(external_id, vals)
+                return todo
+
+    This is also where the logic of a 19.0 ``_process_content`` is ported. Outgoing, a client module
+    implements ``_edi_map_out(records)`` of ``edi.integration`` for its integration (mapper ``custom``).
+    A framework module adding a mapper adds its value to the ``mapper`` selection (``selection_add``,
+    ``ondelete`` ``set default``) and overrides ``_edi_map_content(content)`` and
+    ``_edi_map_out(records)``, calling ``super()`` for the other mappers (see
+    ``edi_mapper_server_action``).
+
+Adding a format
+---------------
+
+A format is a module (``edi_format_csv``, ``edi_format_xml``; JSON is in ``edi_base``): its parser and
+its serializer share its options. It adds the value to the ``format`` selection (``ondelete``
+``set default``) and to ``_get_formats()`` (extension, content type; ``records``: the parser reads
+records keyed by ``external_id_path``, which is then required; ``items_path``: the records are at the
+items path), and implements its parser ``_parse_<format>(raw)`` (``@api.model``,
+returning the content, an ``EdiContent`` or a dict of the same shape; ``_edi_records_content`` turns
+a list of records into it) and its serializer
+``_serialize_<format>(data)`` (``:edi-hook: framework``). A client module can add a custom parser
+the same way. The standard formats read and write the same structure, with dotted paths
+(``customer.vat``, ``lines.0.qty``): XML is read and written by xmltodict (attributes
+``@name``, text ``#text``, repeated elements as lists). The parser and the serializer raise
+``EdiFormatError`` (or ``ValueError``) on invalid data.
+
 Tests
 =====
 
@@ -289,6 +673,9 @@ Tests
     ``_test_user_groups = ("base.group_system",)`` for connections.
 -   Never reach a real remote system: mock the library at its boundary
     (``requests.Session.request``, ``requests.post``, ...).
+-   Integrations: ``edi_base/tests/common.py`` (``EdiIntegrationCommon``) replaces the transport of the
+    connections (``patch_transport``) and runs the queue manager without committing (``dispatch``).
+    Integrations created in the test work as the ones of data files.
 -   With odev, pass the path of the repository explicitly, otherwise the main checkout may be used::
 
         odev test <database> <path/to/ps-internal-edi> -i edi_base -t /edi_base
@@ -298,4 +685,4 @@ Upgrade from 19.0
 
 Each module migrates its own 19.0 data in ``migrations/20.0.1.0.0/``. Data still needed by another
 module (e.g. the 19.0 JSON ``configuration`` of connections, read by the transport modules and the
-flows) is only removed in an ``end-`` script, once every module has been migrated.
+integrations) is only removed in an ``end-`` script, once every module has been migrated.

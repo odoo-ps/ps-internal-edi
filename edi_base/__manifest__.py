@@ -9,7 +9,11 @@
     "depends": ["mail"],
     "data": [
         "security/ir.access.csv",
+        "data/ir_cron.xml",
         "views/edi_connection_views.xml",
+        "views/edi_object_views.xml",
+        "views/edi_integration_views.xml",
+        "views/edi_synchronization_views.xml",
         "views/edi_menus.xml",
     ],
     "installable": True,

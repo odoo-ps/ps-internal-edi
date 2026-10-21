@@ -1,3 +1,12 @@
 id,name,model_id,group_id/id,operation,domain
 access_edi_connection_erp_manager_all,EDI Connection: administrators,edi.connection,base.group_system,crud,
 edi_connection_company_rule,EDI Connection: multi-company,edi.connection,,crud,"['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]"
+access_edi_object_system,EDI Remote Object: administrators,edi.object,base.group_system,crud,
+edi_object_company_rule,EDI Remote Object: multi-company,edi.object,,crud,"['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]"
+access_edi_link_system,EDI Link: administrators,edi.link,base.group_system,crud,
+access_edi_integration_system,EDI Integration: administrators,edi.integration,base.group_system,crud,
+edi_integration_company_rule,EDI Integration: multi-company,edi.integration,,crud,"['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]"
+access_edi_synchronization_system,EDI Synchronization: administrators,edi.synchronization,base.group_system,crud,
+edi_synchronization_company_rule,EDI Synchronization: multi-company,edi.synchronization,,crud,"['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]"
+access_edi_synchronization_log_system,EDI Synchronization Log: administrators,edi.synchronization.log,base.group_system,crud,
+edi_synchronization_log_company_rule,EDI Synchronization Log: multi-company,edi.synchronization.log,,crud,"['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]"
