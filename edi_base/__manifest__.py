@@ -9,13 +9,9 @@
     "depends": ["mail"],
     "data": [
         "security/ir.access.csv",
-        "data/connection.xml",
-        "views/res_config_settings_views.xml",
-        "views/edi_connection.xml",
-        "views/edi_integration.xml",
-        "views/edi_synchronization.xml",
+        "views/edi_connection_views.xml",
+        "views/edi_menus.xml",
     ],
-    "auto_install": False,
     "installable": True,
     "cloc_exclude": ["**/*"],
 }
