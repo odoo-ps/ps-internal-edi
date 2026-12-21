@@ -348,14 +348,10 @@ class FTPConnection(models.Model):
             if filename.lower().endswith(integration_id.synchronization_content_type.lower())
         ]
 
-        # 2. filter by limit
-        if self.ftp_limit_in_files > 0:
-            filenames = filenames[: self.ftp_limit_in_files]
-
         if not filenames or not self.ftp_in_done_let:
             return filenames
 
-        # 3. filter by files that have already been processed
+        # 2. filter by files that have already been processed
         # if we have to let the processed files on the server (in folder),
         # then we have to excluded them from the next synchros
         cr = integration_id.env.cr
@@ -373,7 +369,12 @@ class FTPConnection(models.Model):
             )
         )
         processed_files = {filename for (filename,) in cr.fetchall()}
-        return [filename for filename in filenames if filename not in processed_files]
+        filenames = [filename for filename in filenames if filename not in processed_files]
+
+        # 3. filter by limit
+        if self.ftp_limit_in_files > 0:
+            filenames = filenames[: self.ftp_limit_in_files]
+        return filenames
 
     def _clean_local_file(self, data, *args, **kwargs):
         """Delete the file locally and the directory if empty
