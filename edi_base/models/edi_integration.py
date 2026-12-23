@@ -167,7 +167,8 @@ class EdiIntegration(models.Model):
         " edi.integration._edi_map_out, outgoing).\n"
         "No Mapping: incoming, only hand the received records to the next integration (e.g. a list of IDs, whose"
         " records are fetched by the next integration).\n"
-        "Other mappers are added by modules, e.g. Server Action (edi_mapper_server_action).",
+        "Other mappers are added by modules: Server Action (edi_mapper_server_action), Field Mapping"
+        " (edi_mapper_field).",
     )
     domain = fields.Char(
         default="[]",
@@ -960,6 +961,9 @@ class EdiIntegration(models.Model):
         failed = {}
         operations = {}
         for key in todo:
+            if error := todo.error(key):
+                failed[key] = error
+                continue
             try:
                 operations[key] = [self._edi_operation_model(operation) for operation in todo.operations(key)]
             except Exception as e:  # noqa: BLE001 - a wrong operation fails its record only
@@ -973,7 +977,7 @@ class EdiIntegration(models.Model):
             try:
                 with self.env.cr.savepoint():
                     records = self.env[model].create(list(values.values()))
-                    self.object_id._link(zip(records, values, strict=True))
+                    self._edi_link_executed(list(zip(values, records, strict=True)), content)
                 done |= dict(zip(values, records, strict=True))
                 created |= set(values)
             except Exception:  # noqa: BLE001 - created again one by one below, to isolate the failing ones
@@ -984,10 +988,12 @@ class EdiIntegration(models.Model):
             try:
                 with self.env.cr.savepoint():
                     record = False
+                    written = []
                     for Model, operation in ops:
-                        record = self._edi_execute_operation(Model, operation) or record
-                    if record:
-                        self.object_id._link([(record, key)])
+                        if result := self._edi_execute_operation(Model, operation):
+                            record = result
+                            written.append((key, result))
+                    self._edi_link_executed(written, content)
                 done[key] = record or linked.get(key, False)
             except Exception as e:  # noqa: BLE001 - a failing record must not fail the others
                 failed[key] = e
@@ -1214,7 +1220,7 @@ class EdiIntegration(models.Model):
             errors = {key: str(failed[key]) or type(failed[key]).__name__ for key in keys}
             answers = [raw for key in keys if (raw := getattr(failed[key], "raw", None))]
             sync._log_failed(errors, answers=answers, final=final)
-            failed_todo = {key: todo[key] for key in keys if todo and key in todo}
+            failed_todo = {key: todo[key] for key in keys if todo and key in todo and not EdiTodo(todo).error(key)}
             summary = _summary(errors.values())
             if itself and not postponed and len(groups) == 1:
                 sync._edi_requeue(
@@ -1467,6 +1473,18 @@ class EdiIntegration(models.Model):
                 )
             )
         return EdiConfigurationError(self.env._("Mapper %s is not implemented.", self.mapper))
+
+    def _edi_link_executed(self, pairs, content):
+        """Link the records written by the todo to their external ID: the last record written for a received record,
+        in the remote object of the integration.
+
+        :param list pairs: ``(external ID of the content, record)``, in the order they were written
+        :param EdiContent content: the content of the batch
+
+        :edi-hook: framework
+        """
+        last = dict(pairs)
+        self.object_id._link([(record, key) for key, record in last.items()])
 
     def _edi_map_out(self, records):
         """Convert Odoo records into the data to send.

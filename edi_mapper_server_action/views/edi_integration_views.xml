@@ -13,6 +13,52 @@
                     context="{'default_model_id': model_id, 'default_state': 'code'}"
                 />
             </field>
+            <page name="mapping" position="inside">
+                <div
+                    class="alert alert-info"
+                    role="status"
+                    invisible="mapper != 'server_action' or direction != 'in'"
+                    name="server_action_note"
+                >
+                    The server action runs once per batch of received records, on the model of the
+                    integration. It receives the batch in its context:
+                    <ul class="mb-1">
+                        <li>
+                            <code>env.context["edi_content"]</code>: the records received, by external
+                            ID, <code>{external_id: {"operation": "write", "values": {...}}}</code>
+                            (<code>values</code> holds the record as received);
+                        </li>
+                        <li>
+                            <code>env.context["edi_linked"]</code>: the Odoo records already linked to
+                            them, <code>{external_id: record id}</code> (also in
+                            <code>records</code>);
+                        </li>
+                        <li>
+                            <code>env.context["edi_links"]</code>: the same links, of any model,
+                            <code>{external_id: [model, record id]}</code>;
+                        </li>
+                        <li>
+                            <code>env.context["edi_trigger_options"]</code>: the options of the
+                            scheduled action that started it;
+                        </li>
+                        <li><code>env.context["edi_integration_id"]</code>: the integration.</li>
+                    </ul>
+                    Set <code>action</code> to the todo, by external ID:
+                    <code>(Command.CREATE, {values})</code>,
+                    <code>(Command.UPDATE, ids, {values})</code>, <code>(Command.UNLINK, ids)</code>
+                    or <code>("method_name", ids, {arguments})</code>. A record left out has nothing to
+                    do.
+                </div>
+                <div
+                    class="alert alert-info"
+                    role="status"
+                    invisible="mapper != 'server_action' or direction != 'out'"
+                    name="server_action_note_out"
+                >
+                    The server action runs on the records of a batch (<code>records</code>). Set
+                    <code>action</code> to a list of dicts, one per record, in the same order.
+                </div>
+            </page>
         </field>
     </record>
 </odoo>

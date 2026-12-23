@@ -9,7 +9,7 @@ points in the `developer guide <../doc/developer_guide.rst>`_.
 .. note::
     Being rebuilt for 20.0: this version contains the connections, the integrations with their queue, the
     JSON format and the custom mapper. Other formats and mappers are modules (``edi_format_csv``,
-    ``edi_format_xml``, ``edi_mapper_server_action``). The on change and webhook triggers come next.
+    ``edi_format_xml``, ``edi_mapper_server_action``, ``edi_mapper_field``). The on change and webhook triggers come next.
 
 -----------
 Connections
@@ -179,6 +179,8 @@ Mapper
 
 -   **Custom**: the conversion is written in Python in a client module (see the developer guide).
 -   **No Mapping**: incoming, the records received are only handed to the next integration.
+-   **Field Mapping** (incoming, module ``edi_mapper_field``): the fields of the records are written
+    from the received values, set line by line in the tab *Mapping*, without code.
 -   **Server Action**: with the module ``edi_mapper_server_action``.
 
 -------

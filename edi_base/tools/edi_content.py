@@ -59,8 +59,10 @@ class EdiTodo(dict):
         ("method_name", ids, {keyword arguments})   # a public method of the model
         ("crm.lead", Command.CREATE, {values})      # any of them on another model than the default one
 
-    A record of the content left out has nothing to do. A mapper may return a plain dict of the same shape;
-    the builders below are a convenience (each one adds an operation to the record)::
+    A record of the content left out has nothing to do. A record the mapper cannot convert is failed with
+    ``todo.fail(external_id, error)`` (an exception), without failing the other records of the batch. A mapper
+    may return a plain dict of the same shape; the builders below are a convenience (each one adds an operation
+    to the record)::
 
         todo = EdiTodo()
         todo.create("C42", {"name": "Acme"})
@@ -86,6 +88,15 @@ class EdiTodo(dict):
 
     def call(self, external_id, method, ids, kwargs=None, model=None):
         self.add(external_id, _with_model(model, (method, list(ids), kwargs or {})))
+
+    def fail(self, external_id, error):
+        """Fail the record with ``error`` (an exception): it is retried like a record failing to be written."""
+        self[str(external_id)] = error
+
+    def error(self, external_id):
+        """The error the record was failed with, if any."""
+        value = self.get(external_id)
+        return value if isinstance(value, Exception) else None
 
     def operations(self, external_id):
         """The operations of a record: one operation, or a list of them."""

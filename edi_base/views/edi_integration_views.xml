@@ -80,7 +80,6 @@
                         </group>
                         <group name="data" string="Data">
                             <field name="format"/>
-                            <field name="mapper"/>
                             <field name="next_integration_id" required="mapper == 'none'"/>
                         </group>
                     </group>
@@ -138,7 +137,7 @@
                                     />
                                     <field name="file_watermark" invisible="not file_watermark"/>
                                 </group>
-                                <group name="location_calls">
+                                <group name="path_calls">
                                     <field
                                         name="integration_batch_size"
                                         invisible="direction == 'in' and transport_file_based"
@@ -154,6 +153,24 @@
                                     <field name="encoding"/>
                                 </group>
                             </group>
+                        </page>
+                        <page name="mapping" string="Mapping">
+                            <group>
+                                <group name="mapping_main">
+                                    <field name="mapper" widget="radio"/>
+                                </group>
+                            </group>
+                            <div
+                                class="alert alert-info"
+                                role="status"
+                                invisible="mapper != 'custom'"
+                                name="custom_note"
+                            >
+                                The records are converted in Python, by a module: <code>_edi_mapper</code> of
+                                <code>edi.object</code> for the remote object of the integration (incoming), or
+                                <code>_edi_map_out</code> of <code>edi.integration</code> (outgoing). See the
+                                developer guide.
+                            </div>
                         </page>
                         <page name="records" string="Records" invisible="direction != 'out'">
                             <field name="domain" widget="domain" options="{'model': 'model', 'in_dialog': true}"/>

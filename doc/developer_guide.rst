@@ -478,12 +478,14 @@ Stages 4 to 9 are ``_edi_apply``: the process step, or the end of a collect in o
 
 ``EdiTodo`` builds it: ``todo.create(external_id, values, model=None)``, ``update(external_id, ids,
 values, model=None)``, ``unlink(external_id, ids, model=None)``, ``call(external_id, method, ids,
-kwargs=None, model=None)``; each one adds an operation to the record. A plain dict of the same shape is
-accepted too.
+kwargs=None, model=None)``; each one adds an operation to the record. ``todo.fail(external_id, error)``
+fails one record (it is retried like a record failing to be written) without failing the batch. A plain
+dict of the same shape is accepted too.
 
 By default, the mapper of the integration (``mapper``): ``custom`` (the client module implements
 ``_edi_mapper``), ``none`` (nothing to do, e.g. a list of IDs handed to a next integration that fetches
-the records), or one added by a module (``server_action``). A record of the content left
+the records), or one added by a module (``field_mapping``,
+``server_action``). A record of the content left
 out of the todo has nothing to do.
 
 **Endpoint of a record**: an integration whose path fetches records (stage 4), run alone, collects
@@ -596,10 +598,46 @@ uses.
 ``none`` (``edi_base``)
     Incoming only: nothing to do, the records are handed to the next integration.
 
+``field_mapping`` (incoming, module ``edi_mapper_field``)
+    The mapping lines of the integration (``edi.field.mapping``, tab *Mapping*): an Odoo field of a
+    simple type (char, text, html, integer, float, monetary, boolean, date, datetime, selection; the
+    relational fields come later) read at a dotted ``remote_path`` of the received values, with
+    ``required``, a ``default_value`` and an optional ``transform`` (strip, upper, lower, date format,
+    round, HTML to text, value map). The value is then converted to the type of the field: booleans from
+    ``true``/``false``, ``yes``/``no``, ``1``/``0``; dates and datetimes from ISO 8601 (or the date
+    format), a datetime without timezone being in the ``timezone`` of the line (UTC by default); a
+    selection value must be one of its keys.
+
+    **Value map** (``transform`` ``value_map``, button *Value Map* of the line): the received value,
+    compared as text, is replaced by its Odoo value (``edi.value.mapping``), then converted as above; an
+    empty Odoo value is an empty value. A value not in the map (``value_missing``): the record fails
+    (``reject``, default), the value is empty (``empty``), or it is added to the map without Odoo value, to
+    fill in later, and is empty (``create``).
+
+    **Keys** (``use_as_key``): a record not linked yet is first searched in the model by the values of the
+    key lines (``_edi_match``). Found: it is linked and updated (even when nothing changes, to link it).
+    Not found, or a key value missing or empty: created. Several found, or the record found already linked
+    to another external ID (or matched by another record of the batch): the record fails.
+
+    A record not linked yet is created; a linked one is updated with only the fields whose value changes
+    (nothing is written when nothing changes). A path missing from the record leaves the field as it is
+    on update; an empty value (``null``, ``""``) clears it, unless a default value is set or the field is
+    required. ``unlink`` operations delete the linked record; ``command`` operations call their method on
+    it. A record whose values cannot be read fails alone (``EdiTodo.fail``), with the field and the path
+    in its error (``_edi_map_fields``).
+
+    The lines are mapped model by model (``_edi_mapping_groups``: the model, its lines, the remote object
+    and the external ID path its records are linked by), and each record written is linked in the remote
+    object of its model (``_edi_link_executed``). Without other module, one group: the model of the
+    integration, linked to the external ID of the received record. ``edi_mapper_field_multi_model``
+    gives each line its own model, and each model its remote object and external ID path (*Linked By*).
+
 ``server_action`` (``edi_mapper_server_action``)
     An ``ir.actions.server`` of type code, on the model of the integration. Incoming: run once per batch,
-    with ``env.context["edi_content"]`` and ``env.context["edi_linked"]`` (``{external_id: record
-    ID}``); set ``action`` to the todo::
+    with in its context ``edi_content`` (the ``EdiContent`` of the batch), ``edi_linked`` (``{external_id:
+    record ID}`` of the model of the integration, also in ``records``), ``edi_links`` (``{external_id:
+    [model, record ID]}``, of any model), ``edi_trigger_options`` and ``edi_integration_id`` (the note of
+    the tab *Mapping* says the same); set ``action`` to the todo::
 
         todo = {}
         linked = env.context["edi_linked"]

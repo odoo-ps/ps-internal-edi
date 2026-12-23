@@ -121,7 +121,23 @@ Mapper
     Incoming, what turns the content of a batch into a todo; outgoing, what turns records into data to
     send. The mapper of the integration: *Custom* (Python in a client module: ``edi.object._edi_mapper``,
     bound to the name of the remote object, and ``edi.integration._edi_map_out``), *No Mapping*, or one
-    added by a module (*Server Action*, ``edi_mapper_server_action``).
+    added by a module (*Field Mapping*, ``edi_mapper_field``; *Server Action*, ``edi_mapper_server_action``).
+
+Field mapping (``edi.field.mapping``, module ``edi_mapper_field``)
+    A line of the *Mapping* tab of an incoming integration: an Odoo field of a simple type, read at a
+    remote path of the received values, with a default value, a transform (strip, upper, date format,
+    value map, ...), whether it is required and whether it is used as key. Relational fields come later
+    *(planned)*.
+
+Key (of a field mapping)
+    A mapping line used to find the Odoo record of a received record not linked yet (``use_as_key``): the
+    record whose key fields have the received values is linked and updated instead of a new one being
+    created.
+
+Value map (``edi.value.mapping``)
+    The translation table of a mapping line: a received value (``OPEN``) and the Odoo value written
+    instead (``draft``), with what to do with a value not in the table: reject the record, leave it empty,
+    or add it to the table.
 
 Todo (``EdiTodo``)
     The output of the mapper: the operations to execute in Odoo, by external ID,

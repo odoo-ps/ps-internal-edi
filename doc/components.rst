@@ -126,6 +126,10 @@ Mapper
     ``edi.integration._edi_map_out`` (outgoing). No server action or mapping to configure.
 -   *No Mapping* (``edi_base``): incoming, only hands the records to the next integration.
 -   *Server Action* (``edi_mapper_server_action``): a server action of type code.
+-   *Field Mapping* (``edi_mapper_field``, incoming): mapping lines, an Odoo field read at a path of the
+    received record, with a transform (value map, date format, ...), a default value, and keys to find
+    the records not linked yet. ``edi_mapper_field_multi_model`` gives each line its own model, each
+    model being linked in its own remote object.
 
 Synchronization
 ===============
@@ -196,5 +200,7 @@ Modules
      - The CSV and XML formats
    * - ``edi_mapper_server_action``
      - The Server Action mapper
+   * - ``edi_mapper_field``, ``edi_mapper_field_multi_model``
+     - The Field Mapping mapper, and its lines on several models
    * - ``edi_archiving``
      - Archives the synchronizations in the Documents app before they are removed

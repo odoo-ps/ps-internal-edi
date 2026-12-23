@@ -38,6 +38,8 @@ Mappers
 Custom (Python) and No Mapping are in ``edi_base``.
 
 - `edi_mapper_server_action <edi_mapper_server_action/README.rst>`_
+- `edi_mapper_field <edi_mapper_field/README.rst>`_
+- `edi_mapper_field_multi_model <edi_mapper_field_multi_model/README.rst>`_
 
 Additional features
 -------------------
