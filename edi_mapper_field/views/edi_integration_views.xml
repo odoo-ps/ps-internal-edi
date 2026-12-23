@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="integration_form_view" model="ir.ui.view">
+        <field name="name">edi.integration.form.field.mapping</field>
+        <field name="model">edi.integration</field>
+        <field name="inherit_id" ref="edi_base.integration_form_view"/>
+        <field name="arch" type="xml">
+            <page name="mapping" position="inside">
+                <field name="field_ids" invisible="mapper != 'field_mapping'">
+                    <list editable="bottom">
+                        <field name="sequence" widget="handle"/>
+                        <field name="model" column_invisible="1"/>
+                        <field name="field_id" options="{'no_create': True}"/>
+                        <field name="field_type" optional="show"/>
+                        <field name="remote_path" placeholder="e.g. address.zip"/>
+                        <field name="use_as_key"/>
+                        <field name="required"/>
+                        <field name="default_value"/>
+                        <field name="transform"/>
+                        <field
+                            name="date_format"
+                            placeholder="e.g. %d/%m/%Y"
+                            invisible="transform != 'date'"
+                            required="transform == 'date'"
+                        />
+                        <field name="timezone" invisible="field_type != 'datetime'" optional="show"/>
+                        <field name="digits" invisible="transform != 'round'"/>
+                        <button
+                            name="action_open_value_map"
+                            type="object"
+                            string="Value Map"
+                            icon="fa-exchange"
+                            invisible="transform != 'value_map'"
+                        />
+                    </list>
+                </field>
+                <div
+                    class="text-muted"
+                    invisible="mapper != 'field_mapping'"
+                    name="field_mapping_note"
+                >
+                    Each received record creates the record of the model (when it is not linked yet) or
+                    updates the linked one: only the fields whose value changes are written. A value
+                    missing from the record leaves the field as it is on update; an empty value clears
+                    it, unless a default value is set or the field is required. A record not linked yet is
+                    first searched by the values of the fields used as key: the record found is linked and
+                    updated instead of a new one being created.
+                </div>
+            </page>
+        </field>
+    </record>
+    <record id="edi_field_mapping_value_map_form" model="ir.ui.view">
+        <field name="name">edi.field.mapping.value.map.form</field>
+        <field name="model">edi.field.mapping</field>
+        <field name="arch" type="xml">
+            <form string="Value Map">
+                <group>
+                    <group>
+                        <field name="field_id" readonly="1"/>
+                        <field name="remote_path" readonly="1"/>
+                    </group>
+                    <group>
+                        <field name="value_missing" widget="radio"/>
+                    </group>
+                </group>
+                <field name="value_ids">
+                    <list editable="bottom">
+                        <field name="remote_value"/>
+                        <field name="odoo_value" placeholder="empty: as an empty value"/>
+                    </list>
+                </field>
+                <div class="text-muted">
+                    The received value is compared as text (case and spaces count). The Odoo value is then read like a
+                    received value: a selection key, a number, true or false, a date (2026-12-31).
+                </div>
+                <footer>
+                    <button string="Save" special="save" class="btn-primary"/>
+                    <button string="Discard" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>

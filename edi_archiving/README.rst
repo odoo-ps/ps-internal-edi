@@ -2,36 +2,24 @@
 EDI Archiving
 =============
 
--------------
-Particularity
--------------
+The synchronizations of the integrations are removed after the number of days set on each integration
+(``edi_base``). With this module, an integration can archive them first, in the Documents app.
 
-Adds an ``active`` field on ``edi.synchronization`` (and keeps its errors visible even once
-archived) plus an autovacuum job that archives, and optionally deletes, old synchronizations.
-Nothing to configure in XML/Python: everything is driven by the settings below.
+On the integration, tab *Processing*, check **Archive Synchronizations** and choose the **Archive Folder**
+(a folder of the Documents app). Each time old synchronizations are removed, one zip is stored in the folder,
+named ``EDI <integration> <first date> - <last date>.zip``, with for each synchronization a folder holding:
 
-When a synchronization is archived, ``received_content`` and ``sent_content`` are emptied at
-the same time, to keep the database from growing indefinitely — once a synchronization is
-archived, its content is considered no longer needed for debugging.
+-   ``synchronization.json``: its state, counts, dates, errors, the content received or the records sent,
+    the todo of the mapper, and its logs
+-   the exchanged data attached to it (received files, API answers), if any
 
--------------
-Configuration
--------------
+When the archive cannot be created, the synchronizations are kept, and archived next time.
 
-Settings ▸ Technical ▸ EDI, block "Synchronizations Archiving and Deleting":
+Upgrade from 19.0
+=================
 
--   **Archive after** / **Delete after**: number of days since ``create_date`` before a
-    synchronization is archived / deleted (``0`` = never)
--   **States**: which synchronization states (``fail``, ``done``, ``new``, ``cancel``) are
-    eligible — a duration without at least one state checked is rejected
-
-Both durations share the same set of states.
-
-------------
-How it works
-------------
-
-An ``@api.autovacuum`` job (``_process_outdated_synchronizations``) runs deletion first, then
-archiving, each time processing at most **10 000** records. If more remain after that
-(e.g. first run on an existing backlog), the job re-triggers itself one minute later instead of
-processing everything in one go.
+In 19.0, this module archived (``active`` unchecked, content emptied) then deleted the old
+synchronizations, after the durations and for the states set in the settings. In 20.0, ``edi_base``
+removes them after the number of days set on each integration (successful ones, failed ones), and this
+module stores them in the Documents app before. The 19.0 settings are not migrated: set the number of
+days and the archive folder on the integrations.

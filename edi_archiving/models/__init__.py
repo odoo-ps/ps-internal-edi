@@ -1,2 +1,2 @@
-from . import edi_synchronization
-from . import res_config_settings
+# Part of Odoo. See LICENSE file for full copyright and licensing details.
+from . import edi_integration

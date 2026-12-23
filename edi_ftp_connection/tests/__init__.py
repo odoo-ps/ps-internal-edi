@@ -1,2 +1,2 @@
-# from . import test_edi_ftp_connection
-from . import test_ftp_filter_files
+# Part of Odoo. See LICENSE file for full copyright and licensing details.
+from . import test_edi_ftp_connection

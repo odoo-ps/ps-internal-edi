@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="integration_form_view" model="ir.ui.view">
+        <field name="name">edi.integration.form.field.mapping.multi.model</field>
+        <field name="model">edi.integration</field>
+        <field name="inherit_id" ref="edi_mapper_field.integration_form_view"/>
+        <field name="arch" type="xml">
+            <field name="model_id" position="attributes">
+                <attribute name="invisible">mapper == 'field_mapping'</attribute>
+            </field>
+            <xpath expr="//field[@name='field_ids']/list/field[@name='field_id']" position="before">
+                <field name="model_id" options="{'no_create': True}" required="1"/>
+            </xpath>
+            <xpath expr="//field[@name='field_ids']" position="after">
+                <field name="mapping_model_ids" invisible="mapper != 'field_mapping'">
+                    <list editable="bottom">
+                        <field name="model_id" options="{'no_create': True}"/>
+                        <field name="object_id"/>
+                        <field name="external_id_path" placeholder="e.g. customer.id (empty: the record's own ID)"/>
+                    </list>
+                </field>
+            </xpath>
+        </field>
+    </record>
+</odoo>
